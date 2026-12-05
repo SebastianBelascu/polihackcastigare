@@ -1,0 +1,90 @@
+// Interfața REST (BACKEND.md §12). Două implementări: http.ts (backendul real) și
+// mock/server.ts (backend simulat în browser). Restul aplicației vede doar interfața.
+
+import type {
+  AccessRequest,
+  AiUsage,
+  ApiErrorBody,
+  InventoryItem,
+  Material,
+  Order,
+  OrderDocument,
+  ProjectListItem,
+  ProjectSnapshot,
+  Quote,
+  RoomGeometry,
+  Vec3,
+  Version,
+} from '../contract/snapshot';
+import type { AgUiEvent, RunAgentInput } from '../contract/agui';
+
+export interface ComponentPatch {
+  expected_version_id: string | null;
+  idempotency_key: string;
+  changes: {
+    width_mm?: number;
+    height_mm?: number;
+    depth_mm?: number;
+    position_mm?: Vec3;
+    rotation_rad?: Vec3;
+    material_id?: string;
+  };
+}
+
+export interface ClientDetails {
+  name: string;
+  city: string;
+  phone: string;
+}
+
+export interface Backend {
+  // proiecte — din documente
+  listProjects(): Promise<ProjectListItem[]>;
+  createProject(body: { description?: string }): Promise<ProjectSnapshot>;
+  getProject(projectId: string): Promise<ProjectSnapshot>;
+  uploadAssets(projectId: string, files: File[]): Promise<ProjectSnapshot>;
+  confirmRoom(projectId: string, body: { expected_version_id: string | null; geometry: RoomGeometry }): Promise<ProjectSnapshot>;
+  patchComponent(projectId: string, componentId: string, body: ComponentPatch): Promise<ProjectSnapshot>;
+  listVersions(projectId: string): Promise<Version[]>;
+  restoreVersion(projectId: string, body: { expected_version_id: string | null; target_version_id: string }): Promise<ProjectSnapshot>;
+  estimate(projectId: string, body: { expected_version_id: string | null }): Promise<ProjectSnapshot>;
+  acceptQuote(quoteId: string, body: { expected_version_id: string; client: ClientDetails; idempotency_key: string }): Promise<Order>;
+  getAiUsage(projectId: string): Promise<AiUsage>;
+  requestAiAccess(projectId: string, body: { reason: string }): Promise<AiUsage>;
+  getOrder(orderId: string): Promise<Order>;
+  getOrderDocuments(orderId: string): Promise<OrderDocument[]>;
+
+  // PROPUNERI (nu apar în documente; vezi context/INTREBARI-BACKEND.md)
+  removeAsset(projectId: string, assetId: string): Promise<ProjectSnapshot>;
+  createQuote(projectId: string, body: { expected_version_id: string | null }): Promise<Quote>;
+  getQuote(quoteId: string): Promise<Quote>;
+  confirmPayment(orderId: string, body: { idempotency_key: string }): Promise<Order>;
+  getMaterials(): Promise<Material[]>;
+  download(doc: OrderDocument): Promise<Blob>;
+
+  // personalul firmei — PROPUNERI
+  listOrders(): Promise<Order[]>;
+  getInventory(): Promise<InventoryItem[]>;
+  decideProcurement(orderId: string, procurementId: string, body: { decision: 'approve' | 'reject' }): Promise<Order>;
+  technicalReview(orderId: string, body: { decision: 'approve' | 'request_changes'; note?: string }): Promise<Order>;
+  releaseProduction(orderId: string, body: { idempotency_key: string }): Promise<Order>;
+  listAccessRequests(): Promise<AccessRequest[]>;
+  decideAccessRequest(requestId: string, body: { decision: 'approve' | 'reject'; extra_tokens?: number }): Promise<AccessRequest>;
+}
+
+/** Transportul AG-UI: POST /agent, răspuns text/event-stream. */
+export interface AgentClient {
+  run(input: RunAgentInput, signal?: AbortSignal): AsyncIterable<AgUiEvent>;
+}
+
+export class ApiError extends Error {
+  status: number;
+  body: ApiErrorBody;
+  constructor(status: number, body: ApiErrorBody) {
+    super(body.message);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `k_${Date.now()}_${Math.random().toString(36).slice(2)}`);

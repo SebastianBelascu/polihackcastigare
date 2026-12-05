@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cotă · Două direcții de design</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #ECEEF1; color: #1E2228; }
+  header { padding: 28px 32px 16px; display: flex; flex-wrap: wrap; gap: 12px 32px; align-items: end; justify-content: space-between; }
+  h1 { margin: 0; font-size: 28px; }
+  header p { margin: 4px 0 0; color: #5B626B; max-width: 70ch; }
+  .controls { display: flex; gap: 8px; }
+  .controls button { border: 1px solid #C9CED6; background: #fff; border-radius: 8px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  .controls button.on { background: #1E2228; color: #fff; border-color: #1E2228; }
+  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 0 16px 16px; height: calc(100vh - 170px); }
+  .col { display: grid; grid-template-rows: auto 1fr; gap: 8px; min-height: 0; }
+  .col a { font-weight: 700; color: inherit; text-decoration: none; padding: 0 6px; }
+  .col a span { font-weight: 400; color: #5B626B; }
+  iframe { width: 100%; height: 100%; border: 0; border-radius: 12px; background: #fff; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+  .compare.mobile iframe { width: 390px; justify-self: center; }
+  table { margin: 0 32px 40px; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; font-size: 15px; }
+  th, td { text-align: left; padding: 10px 16px; border-bottom: 1px solid #E3E6EA; vertical-align: top; }
+  th { background: #F6F7F9; }
+  @media (max-width: 900px) { .compare { grid-template-columns: 1fr; height: auto; } iframe { height: 80vh; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Două direcții de design pentru cotă</h1>
+    <p>Aceleași componente și același ecran de configurator, desenate în două stiluri. Derulează în fiecare și alegeți una, sau spuneți ce luați din fiecare.</p>
+  </div>
+  <div class="controls" role="group" aria-label="Lățime de previzualizare">
+    <button class="on" data-mode="desktop">Desktop</button>
+    <button data-mode="mobile">Telefon</button>
+  </div>
+</header>
+
+<div class="compare" id="compare">
+  <div class="col"><a href="atelier.html">A. Atelier <span>, deschide separat</span></a><iframe src="atelier.html" title="Direcția A: Atelier"></iframe></div>
+  <div class="col"><a href="mostre.html">B. Mostre <span>, deschide separat</span></a><iframe src="mostre.html" title="Direcția B: Mostre"></iframe></div>
+</div>
+
+<table>
+  <thead><tr><th></th><th>A. Atelier</th><th>B. Mostre</th></tr></thead>
+  <tbody>
+    <tr><td>Senzația</td><td>Unealtă de meseriaș, precisă, cu personalitate</td><td>Magazin modern, cald, foarte accesibil</td></tr>
+    <tr><td>Font</td><td>Archivo, lățit pentru titluri</td><td>Bricolage Grotesque, rotunjit și prietenos</td></tr>
+    <tr><td>Accent</td><td>Galben ruletă, legat direct de măsurători</td><td>Fistic pentru progres, indigo pentru agent</td></tr>
+    <tr><td>Forme</td><td>Colțuri 8–18 px, butoane dreptunghiulare</td><td>Colțuri 12–26 px, butoane pastilă</td></tr>
+    <tr><td>Ce se ține minte</td><td>Ruleta din progres și de pe cote</td><td>Mostrele de material cu gaura de breloc</td></tr>
+    <tr><td>Risc</td><td>Poate părea prea tehnic pentru unii clienți</td><td>Seamănă mai mult cu alte aplicații de shopping</td></tr>
+  </tbody>
+</table>
+
+<script>
+  const cmp = document.getElementById('compare');
+  document.querySelectorAll('.controls button').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('.controls button').forEach(x => x.classList.toggle('on', x === b));
+    cmp.classList.toggle('mobile', b.dataset.mode === 'mobile');
+  }));
+</script>
+</body>
+</html>

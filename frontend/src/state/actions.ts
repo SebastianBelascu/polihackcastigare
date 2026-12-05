@@ -1,0 +1,489 @@
+// Acțiunile aplicației: fiecare trece prin API (REST) sau prin agent (AG-UI).
+// Nicio regulă de business aici: frontendul trimite intenția și afișează ce confirmă backendul.
+
+import { agent, api, ApiError, newKey, usingMock } from '../api';
+import type { ClientDetails, ComponentPatch } from '../api';
+import { toSurface } from '../api/a2uiAdapter';
+import { session, type Role } from '../api/session';
+import type { AgUiEvent, ActivityEntry, RunAgentInput } from '../contract/agui';
+import { AGENT_LABEL } from '../contract/agui';
+import type { A2UISurface } from '../contract/a2ui';
+import type { Order, ProjectSnapshot, RoomGeometry } from '../contract/snapshot';
+import { findPart, partLabel } from '../lib/model';
+import { applyPatch } from './patch';
+import { logActivity, notify, useApp, type Step, type SurfaceState } from './store';
+
+const get = useApp.getState;
+const set = useApp.setState;
+
+// ---------- utilitare ----------
+
+async function rest<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  logActivity('REST', label);
+  return fn();
+}
+
+export function handleError(e: unknown, fallback = 'Ceva n-a mers. Încearcă din nou.') {
+  if (e instanceof ApiError) {
+    if (e.status === 409) {
+      notify(e.body.message || 'Proiectul s-a schimbat între timp; am încărcat versiunea curentă.', 'error');
+      void refresh();
+    } else notify(e.body.message || fallback, 'error');
+    logActivity('REST', `eroare ${e.status} ${e.body.code}`, e.body.message);
+    return;
+  }
+  console.error(e);
+  notify(usingMock ? fallback : 'Nu ajung la server. Verifică conexiunea.', 'error');
+}
+
+let lastVersion: string | null | undefined;
+let versionsTimer: number | undefined;
+
+export function setSnapshot(snap: ProjectSnapshot) {
+  const s = get();
+  const exists = (id: string) => !!findPart(snap, id);
+  const selection = s.selection.filter(exists);
+  if (selection.length < s.selection.length && s.selection.length) notify('Selecția s-a golit: piesa nu mai există în versiunea nouă.');
+  set({ snapshot: snap, selection, preview: null });
+  if (snap.version_id !== lastVersion) {
+    lastVersion = snap.version_id;
+    clearTimeout(versionsTimer);
+    versionsTimer = window.setTimeout(loadVersions, 150);
+  }
+}
+
+export async function refresh() {
+  const pid = get().projectId;
+  if (!pid) return;
+  try {
+    setSnapshot(await api.getProject(pid));
+  } catch (e) {
+    handleError(e);
+  }
+}
+
+export async function loadVersions() {
+  const pid = get().projectId;
+  if (!pid) return;
+  try {
+    set({ versions: await api.listVersions(pid) });
+  } catch {
+    /* istoricul e opțional pentru UI */
+  }
+}
+
+// ---------- pornire ----------
+
+let booting: Promise<void> | null = null;
+/** O singură pornire, chiar dacă StrictMode montează App de două ori. */
+export function boot() {
+  booting ??= doBoot();
+  return booting;
+}
+
+async function doBoot() {
+  try {
+    const mats = await api.getMaterials();
+    set({ materials: Object.fromEntries(mats.map((m) => [m.id, m])) });
+    let pid = get().projectId;
+    let snap: ProjectSnapshot | null = null;
+    if (pid) {
+      try {
+        snap = await api.getProject(pid);
+      } catch (e) {
+        if (!(e instanceof ApiError && (e.status === 404 || e.status === 403))) throw e;
+        pid = null;
+      }
+    }
+    if (!snap) {
+      snap = await api.createProject({});
+      set({ projectId: snap.project_id, messages: [], surfaces: {}, step: 'camera', quote: null, order: null, redo: [] });
+    }
+    setSnapshot(snap);
+    let step = get().step;
+    if (step === 'comanda' && !snap.order_id) step = 'mobilier';
+    if (step === 'oferta' && !snap.furniture.length) step = 'mobilier';
+    if (snap.order_id) {
+      step = 'comanda';
+      set({ order: await api.getOrder(snap.order_id) });
+    } else if (snap.quote_id) set({ quote: await api.getQuote(snap.quote_id).catch(() => null) });
+    set({ ready: true, step });
+  } catch (e) {
+    console.error(e);
+    set({ bootError: e instanceof ApiError ? e.body.message : 'Nu ajung la server.' });
+  }
+}
+
+export async function newProject() {
+  try {
+    const snap = await rest('POST /projects', () => api.createProject({}));
+    set({ projectId: snap.project_id, messages: [], surfaces: {}, step: 'camera', quote: null, order: null, redo: [], selection: [], activity: [] });
+    setSnapshot(snap);
+  } catch (e) {
+    handleError(e);
+  }
+}
+
+export function setRole(role: Role) {
+  session.setRole(role);
+  set({ role, selection: [] });
+}
+
+export function goto(step: Step) {
+  set({ step, selection: step === 'mobilier' ? get().selection : [] });
+}
+
+// ---------- selecție ----------
+
+export function select(id: string | null, additive = false) {
+  if (!id) return set({ selection: [] });
+  const cur = get().selection;
+  if (additive) set({ selection: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] });
+  else set({ selection: cur.length === 1 && cur[0] === id ? [] : [id] });
+}
+
+// ---------- agent (AG-UI) ----------
+
+function initialData(sf: A2UISurface): Record<string, unknown> {
+  const p = sf.props as Record<string, unknown>;
+  switch (sf.component) {
+    case 'BudgetForm':
+      return { amount_minor: p.amount_minor ?? null, strict: p.strict ?? false, includes_tax: p.includes_tax ?? true, includes_shipping: p.includes_shipping ?? true, includes_installation: p.includes_installation ?? true };
+    case 'ConfirmationDialog':
+      return { candidate_id: p.candidate_id };
+    case 'PriceOptions': {
+      const opts = (p.options as { id: string; within_budget: boolean | null }[]) ?? [];
+      return { option_id: (opts.find((o) => o.within_budget) ?? opts[0])?.id ?? null };
+    }
+    case 'ValidationIssues':
+      return { alternative_id: ((p.alternatives as { id: string }[]) ?? [])[0]?.id ?? null };
+    case 'MaterialSelector':
+      return { material_id: p.selected ?? ((p.options as { material_id: string }[]) ?? [])[0]?.material_id, component_ids: p.component_ids ?? [] };
+    case 'QuotaNotice':
+      return { reason: '' };
+    case 'RoomDimensionsForm':
+      return { geometry: p.geometry };
+    default:
+      return {};
+  }
+}
+
+function applyEvent(e: AgUiEvent) {
+  const s = get();
+  switch (e.type) {
+    case 'RUN_STARTED':
+      set({ busy: true });
+      logActivity('AG-UI', 'RUN_STARTED', e.runId);
+      return;
+    case 'RUN_FINISHED':
+      set({ busy: false, runStep: null });
+      logActivity('AG-UI', 'RUN_FINISHED');
+      return;
+    case 'RUN_ERROR':
+      set({ busy: false, runStep: null, messages: [...s.messages, { id: newKey(), role: 'assistant', text: e.message, error: true }] });
+      logActivity('AG-UI', `RUN_ERROR ${e.code ?? ''}`, e.message);
+      if (e.code === 'VERSION_CONFLICT') void refresh();
+      return;
+    case 'STEP_STARTED':
+      set({ runStep: e.stepName });
+      logActivity('LangGraph', e.stepName);
+      return;
+    case 'STEP_FINISHED':
+      return;
+    case 'TEXT_MESSAGE_START':
+      set({ messages: [...s.messages, { id: e.messageId, role: 'assistant', text: '', pending: true }] });
+      return;
+    case 'TEXT_MESSAGE_CONTENT':
+      set({ messages: s.messages.map((m) => (m.id === e.messageId ? { ...m, text: m.text + e.delta } : m)) });
+      return;
+    case 'TEXT_MESSAGE_END': {
+      const m = s.messages.find((x) => x.id === e.messageId);
+      set({ messages: s.messages.map((x) => (x.id === e.messageId ? { ...x, pending: false } : x)) });
+      logActivity('AG-UI', 'TEXT_MESSAGE', m?.text.slice(0, 100));
+      return;
+    }
+    case 'TOOL_CALL_START':
+      logActivity('AG-UI', `TOOL_CALL ${e.toolCallName}`);
+      return;
+    case 'TOOL_CALL_ARGS':
+    case 'TOOL_CALL_END':
+    case 'TOOL_CALL_RESULT':
+      return;
+    case 'STATE_SNAPSHOT':
+      setSnapshot(e.snapshot);
+      logActivity('AG-UI', 'STATE_SNAPSHOT', `versiunea ${e.snapshot.version_id ?? '—'}`);
+      return;
+    case 'STATE_DELTA': {
+      if (!s.snapshot) return void refresh();
+      try {
+        const next = applyPatch(s.snapshot, e.delta);
+        set({ snapshot: next });
+        if (next.version_id !== lastVersion) setSnapshot(next);
+      } catch {
+        logActivity('AG-UI', 'STATE_DELTA respins', 'reîncarc snapshotul autoritativ');
+        void refresh();
+      }
+      logActivity('AG-UI', 'STATE_DELTA', e.delta.map((d) => `${d.op} ${d.path}`).join(', '));
+      return;
+    }
+    case 'CUSTOM': {
+      if (e.name === 'a2ui.surface') {
+        const sf = toSurface(e.value);
+        if (!sf) {
+          logActivity('A2UI', 'suprafață respinsă', 'componentă necunoscută sau acțiuni nepermise');
+          return;
+        }
+        const st: SurfaceState = { ...sf, data: initialData(sf) };
+        const shown = s.messages.some((m) => m.surfaceId === sf.surfaceId);
+        set({
+          surfaces: { ...s.surfaces, [sf.surfaceId]: st },
+          messages: shown ? s.messages : [...s.messages, { id: newKey(), role: 'assistant', text: '', surfaceId: sf.surfaceId }],
+        });
+        logActivity('A2UI', sf.component, sf.title);
+      } else if (e.name === 'a2ui.delete') {
+        const v = e.value as { surfaceId: string };
+        const sf = s.surfaces[v.surfaceId];
+        if (sf) set({ surfaces: { ...s.surfaces, [v.surfaceId]: { ...sf, closed: true } } });
+        logActivity('A2UI', 'închisă', v.surfaceId);
+      } else if (e.name === 'activity') {
+        const a = e.value as ActivityEntry;
+        const from = AGENT_LABEL[a.from] ?? a.from;
+        const to = a.to in AGENT_LABEL ? AGENT_LABEL[a.to as keyof typeof AGENT_LABEL] : a.to;
+        logActivity(a.protocol, a.protocol === 'MCP' ? `${from} · ${a.method}` : `${from} → ${to} · ${a.method}`, a.summary);
+      } else if (e.name === 'order.updated') {
+        set({ order: e.value as Order });
+      } else {
+        logActivity('AG-UI', `CUSTOM ${e.name}`);
+      }
+      return;
+    }
+  }
+}
+
+let running: AbortController | null = null;
+
+export async function runAgent(opts: { message?: string; action?: { surfaceId: string; name: string; data: Record<string, unknown>; interaction_id?: string }; trigger?: 'session_start' | 'order_paid'; orderId?: string }) {
+  const s = get();
+  if (!s.projectId || !s.snapshot) return;
+  running?.abort();
+  running = new AbortController();
+  const input: RunAgentInput = {
+    threadId: `thread_${s.projectId}`,
+    runId: newKey(),
+    state: { project_id: s.projectId, version_id: s.snapshot.version_id },
+    messages: s.messages
+      .filter((m) => !m.surfaceId && !m.pending && !m.error && m.text)
+      .slice(-20)
+      .map((m) => ({ id: m.id, role: m.role, content: m.text })),
+    tools: [],
+    context: [{ description: 'Pasul din aplicație', value: s.step }],
+    forwardedProps: {
+      project_id: s.projectId,
+      expected_version_id: s.snapshot.version_id,
+      selected_component_ids: s.selection,
+      role: s.role,
+      ...(opts.action ? { a2ui_action: { ...opts.action, expected_version_id: s.snapshot.version_id } } : {}),
+      ...(opts.trigger ? { trigger: opts.trigger } : {}),
+      ...(opts.orderId ? { order_id: opts.orderId } : {}),
+    },
+  };
+  logActivity('AG-UI', 'POST /agent', opts.message ? `„${opts.message.slice(0, 60)}”` : opts.action ? `acțiune ${opts.action.name}` : opts.trigger);
+  set({ busy: true });
+  try {
+    for await (const ev of agent.run(input, running.signal)) applyEvent(ev);
+  } catch (e) {
+    if ((e as Error).name !== 'AbortError') {
+      console.error(e);
+      applyEvent({ type: 'RUN_ERROR', message: 'Conexiunea cu asistentul s-a întrerupt. Proiectul e salvat; încearcă din nou.', code: 'STREAM' });
+    }
+  } finally {
+    if (get().busy) set({ busy: false, runStep: null });
+  }
+}
+
+export async function sendMessage(text: string) {
+  const s = get();
+  const t = text.trim();
+  if (!t || s.busy) return;
+  const chips = s.selection.map((id) => partLabel(s.snapshot, id));
+  set({ messages: [...s.messages, { id: newKey(), role: 'user', text: t, chips: chips.length ? chips : undefined }] });
+  await runAgent({ message: t });
+}
+
+export function setSurfaceData(surfaceId: string, patch: Record<string, unknown>) {
+  const sf = get().surfaces[surfaceId];
+  if (!sf) return;
+  set({ surfaces: { ...get().surfaces, [surfaceId]: { ...sf, data: { ...sf.data, ...patch } } } });
+}
+
+export async function submitSurface(surfaceId: string, name: string) {
+  const sf = get().surfaces[surfaceId];
+  if (!sf || sf.closed || get().busy) return;
+  if (!sf.actions.some((a) => a.name === name)) return;
+  set({ surfaces: { ...get().surfaces, [surfaceId]: { ...sf, sent: name } } });
+  await runAgent({ action: { surfaceId, name, data: sf.data, interaction_id: sf.interaction_id } });
+}
+
+// ---------- editări manuale (REST) ----------
+
+export async function estimate() {
+  const s = get();
+  if (!s.projectId || !s.snapshot) return;
+  try {
+    if (s.snapshot.estimate.status === 'stale') set({ snapshot: { ...s.snapshot, estimate: { ...s.snapshot.estimate, status: 'calculating' } } });
+    setSnapshot(await rest('POST /estimate', () => api.estimate(s.projectId!, { expected_version_id: s.snapshot!.version_id })));
+  } catch (e) {
+    handleError(e);
+  }
+}
+
+export async function patchComponent(componentId: string, changes: ComponentPatch['changes'], label = 'Modificare') {
+  const s = get();
+  if (!s.projectId || !s.snapshot) return false;
+  try {
+    const snap = await rest(`PATCH /components/${componentId.split('.').pop()}`, () =>
+      api.patchComponent(s.projectId!, componentId, { expected_version_id: s.snapshot!.version_id, idempotency_key: newKey(), changes }),
+    );
+    set({ redo: [] });
+    setSnapshot(snap);
+    notify(`${label}: versiunea ${snap.version_id}`, 'success');
+    void estimate();
+    return true;
+  } catch (e) {
+    set({ preview: null });
+    handleError(e, 'Modificarea nu a fost acceptată.');
+    return false;
+  }
+}
+
+export async function restore(targetVersionId: string, mode: 'undo' | 'redo' | 'pick' = 'pick') {
+  const s = get();
+  if (!s.projectId || !s.snapshot) return;
+  const from = s.snapshot.version_id;
+  try {
+    const snap = await rest('POST /versions/restore', () => api.restoreVersion(s.projectId!, { expected_version_id: from, target_version_id: targetVersionId }));
+    setSnapshot(snap);
+    if (mode === 'undo' && from) set({ redo: [...get().redo, from] });
+    else if (mode === 'redo') set({ redo: get().redo.slice(0, -1) });
+    else set({ redo: [] });
+    void estimate();
+  } catch (e) {
+    handleError(e);
+  }
+}
+
+/** Versiunea „dinainte” a celei curente, ținând cont că un restore creează o versiune nouă. */
+export function undoTarget(): string | null {
+  const { versions, snapshot } = get();
+  const cur = versions.find((v) => v.id === snapshot?.version_id);
+  if (!cur) return null;
+  const base = cur.restored_from ? versions.find((v) => v.id === cur.restored_from) : cur;
+  return base?.parent_id ?? null;
+}
+
+export const undo = () => {
+  const t = undoTarget();
+  if (t) void restore(t, 'undo');
+};
+export const redo = () => {
+  const r = get().redo;
+  if (r.length) void restore(r[r.length - 1], 'redo');
+};
+
+// ---------- camera ----------
+
+export async function uploadPhotos(files: File[]) {
+  const pid = get().projectId;
+  if (!pid || !files.length) return;
+  try {
+    setSnapshot(await rest(`POST /assets (${files.length})`, () => api.uploadAssets(pid, files)));
+  } catch (e) {
+    handleError(e, 'Pozele nu s-au încărcat.');
+  }
+}
+
+export async function removePhoto(assetId: string) {
+  const pid = get().projectId;
+  if (!pid) return;
+  try {
+    setSnapshot(await rest('DELETE /assets', () => api.removeAsset(pid, assetId)));
+  } catch (e) {
+    handleError(e);
+  }
+}
+
+export async function confirmRoom(geometry: RoomGeometry) {
+  const s = get();
+  if (!s.projectId) return false;
+  try {
+    setSnapshot(await rest('POST /room/confirm', () => api.confirmRoom(s.projectId!, { expected_version_id: s.snapshot?.version_id ?? null, geometry })));
+    return true;
+  } catch (e) {
+    handleError(e, 'Cotele nu au fost acceptate.');
+    return false;
+  }
+}
+
+// ---------- ofertă și comandă ----------
+
+export async function openOffer() {
+  const s = get();
+  if (!s.projectId || !s.snapshot) return;
+  try {
+    const q = await rest('POST /quotes', () => api.createQuote(s.projectId!, { expected_version_id: s.snapshot!.version_id }));
+    set({ quote: q, step: 'oferta', selection: [] });
+    void refresh();
+  } catch (e) {
+    handleError(e, 'Oferta nu se poate genera acum.');
+  }
+}
+
+export async function acceptQuote(client: ClientDetails) {
+  const { quote } = get();
+  if (!quote) return false;
+  try {
+    const o = await rest('POST /quotes/accept', () => api.acceptQuote(quote.id, { expected_version_id: quote.version_id, client, idempotency_key: `accept_${quote.id}` }));
+    set({ order: o, step: 'comanda' });
+    void refresh();
+    return true;
+  } catch (e) {
+    handleError(e, 'Oferta nu a putut fi acceptată.');
+    return false;
+  }
+}
+
+export async function payDemo() {
+  const { order } = get();
+  if (!order) return;
+  try {
+    const o = await rest('POST /orders/payment/confirm', () => api.confirmPayment(order.id, { idempotency_key: `pay_${order.id}` }));
+    set({ order: o });
+    await runAgent({ trigger: 'order_paid', orderId: o.id });
+    set({ order: await api.getOrder(o.id) });
+  } catch (e) {
+    handleError(e, 'Plata nu a fost confirmată.');
+  }
+}
+
+export async function reloadOrder() {
+  const { order } = get();
+  if (!order) return;
+  try {
+    set({ order: await api.getOrder(order.id) });
+  } catch {
+    /* încercăm din nou la următorul interval */
+  }
+}
+
+export async function requestAccess(reason: string) {
+  const pid = get().projectId;
+  if (!pid) return;
+  try {
+    const usage = await rest('POST /ai-access-requests', () => api.requestAiAccess(pid, { reason }));
+    const s = get();
+    if (s.snapshot) set({ snapshot: { ...s.snapshot, ai_usage: usage } });
+    notify('Cererea a ajuns la atelier.', 'success');
+  } catch (e) {
+    handleError(e);
+  }
+}

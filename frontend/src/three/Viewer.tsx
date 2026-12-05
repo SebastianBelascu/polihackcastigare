@@ -1,0 +1,420 @@
+// Scena 3D. Desenează orice piesă din contur + grosime + transformare (FRONTEND.md §4.3),
+// deci nu are șabloane de mobilier proprii: geometria vine toată din backend.
+
+import { Suspense, useEffect, useMemo, useRef } from 'react';
+import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import { Edges, Gltf, Html, OrbitControls } from '@react-three/drei';
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type { Component, Furniture, Material, RoomGeometry, Vec3 } from '../contract/snapshot';
+import { useApp } from '../state/store';
+import { patchComponent, select } from '../state/actions';
+import { bounds, snapPosition, walls } from '../lib/room';
+import { cmLabel, dims, findPart, isFront, outlineSize } from '../lib/model';
+import { meshMaterial, parquet, type Variant } from './textures';
+
+const M = 0.001;
+const toM = (v: Vec3): [number, number, number] => [v[0] * M, v[1] * M, v[2] * M];
+const noRaycast = () => null;
+
+function Environment() {
+  const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
+  useEffect(() => {
+    const pmrem = new THREE.PMREMGenerator(gl);
+    const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = env;
+    scene.environmentIntensity = 0.45;
+    return () => {
+      env.dispose();
+      pmrem.dispose();
+    };
+  }, [gl, scene]);
+  return null;
+}
+
+function Lights({ shadows = true }: { shadows?: boolean }) {
+  return (
+    <>
+      <hemisphereLight args={['#ffffff', '#d8cfc2', 0.4]} />
+      <directionalLight
+        position={[-3, 5, 4]}
+        intensity={2}
+        color="#fff3e2"
+        castShadow={shadows}
+        shadow-mapSize={[2048, 2048]}
+        shadow-bias={-0.0004}
+        shadow-camera-left={-6}
+        shadow-camera-right={6}
+        shadow-camera-top={6}
+        shadow-camera-bottom={-6}
+      />
+      <directionalLight position={[4, 3, -2]} intensity={0.55} color="#f2f4ff" />
+    </>
+  );
+}
+
+// ---------- scena principală ----------
+
+export function Viewer() {
+  const snapshot = useApp((s) => s.snapshot);
+  const geometry = snapshot?.room.geometry ?? null;
+  const modelUrl = snapshot?.room.model_url ?? null;
+  return (
+    <Canvas
+      shadows
+      dpr={[1, 2]}
+      frameloop="demand"
+      camera={{ fov: 36, near: 0.05, far: 80, position: [4, 3, 6] }}
+      gl={{ antialias: true, preserveDrawingBuffer: true }}
+      onCreated={({ gl }) => {
+        gl.toneMapping = THREE.ACESFilmicToneMapping;
+        gl.toneMappingExposure = 0.85;
+      }}
+      onPointerMissed={(e) => {
+        if (e.type === 'click') select(null);
+      }}
+    >
+      <color attach="background" args={['#ECEBE7']} />
+      <Environment />
+      <Lights />
+      {modelUrl ? (
+        <Suspense fallback={null}>
+          <Gltf src={modelUrl} receiveShadow />
+        </Suspense>
+      ) : (
+        <RoomMesh g={geometry} />
+      )}
+      {snapshot?.furniture.map((f) => <FurnitureGroup key={f.id} f={f} outline={geometry?.outline_mm ?? null} interactive />)}
+      <CameraRig g={geometry} />
+    </Canvas>
+  );
+}
+
+// ---------- camera și vederile ----------
+
+function CameraRig({ g }: { g: RoomGeometry | null }) {
+  const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
+  const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3; update: () => void } | null;
+  const invalidate = useThree((s) => s.invalidate);
+  const size = useThree((s) => s.size);
+  const view = useApp((s) => s.view);
+  // reîncadrăm când apare sau dispare mobilier (nu la fiecare editare)
+  const furnitureKey = useApp((s) => s.snapshot?.furniture.map((f) => f.id).join(',') ?? '');
+
+  // panoul asistentului acoperă dreapta scenei pe desktop: mutăm centrul imaginii în zona liberă
+  useEffect(() => {
+    const shift = size.width > 860 ? 198 : 0;
+    if (shift) camera.setViewOffset(size.width + shift * 2, size.height, shift * 2, 0, size.width, size.height);
+    else camera.clearViewOffset();
+    camera.updateProjectionMatrix();
+    invalidate();
+  }, [camera, size.width, size.height, invalidate]);
+  const anim = useRef<{ pos: THREE.Vector3; target: THREE.Vector3; t: number } | null>(null);
+
+  const box = useMemo(() => {
+    if (g) {
+      const b = bounds(g.outline_mm);
+      return { cx: ((b.minX + b.maxX) / 2) * M, cz: ((b.minZ + b.maxZ) / 2) * M, w: (b.maxX - b.minX) * M, l: (b.maxZ - b.minZ) * M, h: g.height_mm * M };
+    }
+    return { cx: 1, cz: 0.5, w: 3, l: 3, h: 2.6 };
+  }, [g]);
+
+  const goal = () => {
+    const s = useApp.getState();
+    const { cx, cz, w, l } = box;
+    const size = Math.max(w, l);
+    if (view.mode === 'top') return { pos: new THREE.Vector3(cx, size * 1.55 + 1.5, cz + 0.01), target: new THREE.Vector3(cx, 0, cz) };
+    if (view.mode === 'front') {
+      const found = s.selection.length ? findPart(s.snapshot, s.selection[0]) : null;
+      const f = found?.furniture ?? s.snapshot?.furniture[0];
+      if (f) {
+        const d = dims(f);
+        const rot = f.rotation_rad[1];
+        const local = new THREE.Vector3(d.width / 2, d.height / 2, d.depth).multiplyScalar(M);
+        local.applyAxisAngle(new THREE.Vector3(0, 1, 0), rot);
+        const center = new THREE.Vector3(...toM(f.position_mm)).add(local);
+        const normal = new THREE.Vector3(Math.sin(rot), 0, Math.cos(rot));
+        const dist = Math.max(d.width, d.height) * M * 1.6 + 0.6;
+        return { pos: center.clone().add(normal.multiplyScalar(dist)).setY(center.y + 0.1), target: center };
+      }
+    }
+    const fs = s.snapshot?.furniture ?? [];
+    if (fs.length) {
+      // vedere de trei sferturi spre fața mobilierului, cât să încapă tot
+      const b = new THREE.Box3();
+      for (const f of fs) {
+        const d = dims(f);
+        for (const [x, y, z] of [[0, 0, 0], [d.width, d.height, d.depth], [d.width, 0, 0], [0, d.height, d.depth]]) {
+          const p = new THREE.Vector3(x, y, z).multiplyScalar(M).applyAxisAngle(new THREE.Vector3(0, 1, 0), f.rotation_rad[1]);
+          b.expandByPoint(p.add(new THREE.Vector3(...toM(f.position_mm))));
+        }
+      }
+      const center = b.getCenter(new THREE.Vector3());
+      const span = b.getSize(new THREE.Vector3());
+      const rot = fs[0].rotation_rad[1];
+      const dir = new THREE.Vector3(Math.sin(rot), 0, Math.cos(rot)).applyAxisAngle(new THREE.Vector3(0, 1, 0), -0.5);
+      const dist = Math.max(span.x, span.z, span.y) * 1.9 + 1.6;
+      const pos = center.clone().add(dir.multiplyScalar(dist));
+      pos.y = center.y + dist * 0.32;
+      return { pos, target: center.clone().setY(center.y * 0.9) };
+    }
+    return { pos: new THREE.Vector3(cx + w * 0.42, Math.max(1.7, size * 0.62), cz + l * 0.5 + size * 0.95), target: new THREE.Vector3(cx - w * 0.05, 1.0, cz - l * 0.15) };
+  };
+
+  useEffect(() => {
+    const gl = goal();
+    anim.current = { ...gl, t: 0 };
+    invalidate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.nonce, view.mode, box, furnitureKey]);
+
+  useFrame((_, dt) => {
+    const a = anim.current;
+    if (!a || !controls) return;
+    a.t = Math.min(1, a.t + dt * 2.2);
+    const k = a.t < 1 ? 0.18 : 1;
+    camera.position.lerp(a.pos, k);
+    controls.target.lerp(a.target, k);
+    controls.update();
+    if (a.t >= 1) anim.current = null;
+    invalidate();
+  });
+
+  return <OrbitControls makeDefault enableDamping maxPolarAngle={Math.PI / 2.02} minDistance={1.2} maxDistance={22} />;
+}
+
+// ---------- camera (podea, pereți, goluri) ----------
+
+function RoomMesh({ g }: { g: RoomGeometry | null }) {
+  const floor = useMemo(() => {
+    if (!g) return new THREE.CircleGeometry(4, 64);
+    const shape = new THREE.Shape(g.outline_mm.map(([x, z]) => new THREE.Vector2(x * M, -z * M)));
+    return new THREE.ShapeGeometry(shape);
+  }, [g]);
+  return (
+    <group>
+      <mesh geometry={floor} rotation={[-Math.PI / 2, 0, 0]} position={g ? [0, 0, 0] : [1, 0, 0.5]} receiveShadow raycast={noRaycast}>
+        <meshStandardMaterial map={parquet()} roughness={0.78} />
+      </mesh>
+      {g && walls(g.outline_mm).map((w) => <Wall key={w.index} g={g} index={w.index} />)}
+    </group>
+  );
+}
+
+function Wall({ g, index }: { g: RoomGeometry; index: number }) {
+  const w = walls(g.outline_mm)[index];
+  const mats = useRef<(THREE.MeshStandardMaterial | null)[]>([]);
+  const T = 0.1;
+  const H = g.height_mm * M;
+  const len = w.length * M;
+  const mid = useMemo(
+    () => new THREE.Vector3(((w.a[0] + w.b[0]) / 2) * M - (w.normal[0] * T) / 2, H / 2, ((w.a[1] + w.b[1]) / 2) * M - (w.normal[1] * T) / 2),
+    [w.a, w.b, w.normal, H],
+  );
+  const angle = Math.atan2(-w.dir[1], w.dir[0]);
+  const normal = useMemo(() => new THREE.Vector3(w.normal[0], 0, w.normal[1]), [w.normal]);
+  const tmp = useMemo(() => new THREE.Vector3(), []);
+
+  // pereții dintre cameră și privitor devin transparenți, ca o casă de păpuși
+  useFrame(({ camera }) => {
+    const away = tmp.copy(camera.position).sub(mid).dot(normal) < 0;
+    const top = camera.position.y > H * 2.2;
+    const hide = away || top;
+    mats.current.forEach((m, i) => {
+      if (!m) return;
+      m.opacity = hide ? (i === 0 ? (top ? 0.9 : 0.06) : top ? 1 : 0) : 1;
+      m.depthWrite = !hide || top;
+    });
+  });
+
+  const openings = g.openings.filter((o) => o.wall_index === index);
+  return (
+    <group>
+      <mesh position={mid} rotation={[0, angle, 0]} receiveShadow raycast={noRaycast}>
+        <boxGeometry args={[len + T * 2, H, T]} />
+        <meshStandardMaterial ref={(m) => void (mats.current[0] = m)} color="#E9E7E2" roughness={0.95} transparent />
+      </mesh>
+      {openings.map((o, oi) => {
+        const along = (o.offset_mm + o.width_mm / 2) * M;
+        const y = o.type === 'window' ? ((o.sill_mm ?? 900) + o.height_mm / 2) * M : (o.height_mm / 2) * M;
+        const pos: [number, number, number] = [w.a[0] * M + w.dir[0] * along + w.normal[0] * 0.004, y, w.a[1] * M + w.dir[1] * along + w.normal[1] * 0.004];
+        return (
+          <mesh key={o.id} position={pos} rotation={[0, angle, 0]} raycast={noRaycast}>
+            <planeGeometry args={[o.width_mm * M, o.height_mm * M]} />
+            <meshStandardMaterial
+              ref={(m) => void (mats.current[oi + 1] = m)}
+              transparent
+              side={THREE.DoubleSide}
+              color={o.type === 'window' ? '#FFFFFF' : '#B89B7A'}
+              emissive={o.type === 'window' ? '#FFFFFF' : '#000000'}
+              emissiveIntensity={o.type === 'window' ? 0.6 : 0}
+              roughness={0.5}
+            />
+          </mesh>
+        );
+      })}
+    </group>
+  );
+}
+
+// ---------- mobilierul ----------
+
+const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+function FurnitureGroup({ f, outline, interactive }: { f: Furniture; outline: [number, number][] | null; interactive: boolean }) {
+  const preview = useApp((s) => (s.preview?.furnitureId === f.id ? s.preview : null));
+  const selection = useApp((s) => s.selection);
+  const interior = useApp((s) => s.interior);
+  const materials = useApp((s) => s.materials);
+  const validation = useApp((s) => s.snapshot?.validation);
+  const issueIds = useMemo(() => validation?.issues.filter((i) => i.severity === 'error').flatMap((i) => i.component_ids) ?? [], [validation]);
+  const controls = useThree((s) => s.controls) as unknown as { enabled: boolean } | null;
+  const drag = useRef<{ x: number; y: number; hit0: THREE.Vector3; pos0: Vec3; moved: boolean; picked: string } | null>(null);
+  const hit = useMemo(() => new THREE.Vector3(), []);
+  const d = dims(f);
+
+  const pos = preview?.position ?? f.position_mm;
+  const wholeSelected = selection.includes(f.id);
+  const wholeIssue = issueIds.includes(f.id);
+
+  const onDown = (e: ThreeEvent<PointerEvent>) => {
+    if (!interactive || e.button !== 0) return;
+    e.stopPropagation();
+    if (!e.ray.intersectPlane(floorPlane, hit)) return;
+    drag.current = { x: e.nativeEvent.clientX, y: e.nativeEvent.clientY, hit0: hit.clone(), pos0: f.position_mm, moved: false, picked: (e.object.userData.componentId as string) ?? f.id };
+    (e.target as unknown as Element).setPointerCapture?.(e.pointerId);
+  };
+  const onMove = (e: ThreeEvent<PointerEvent>) => {
+    const dr = drag.current;
+    if (!dr) return;
+    if (!dr.moved && Math.hypot(e.nativeEvent.clientX - dr.x, e.nativeEvent.clientY - dr.y) < 6) return;
+    if (!e.ray.intersectPlane(floorPlane, hit)) return;
+    if (!dr.moved) {
+      dr.moved = true;
+      if (controls) controls.enabled = false;
+      document.body.style.cursor = 'grabbing';
+    }
+    const raw: Vec3 = [dr.pos0[0] + (hit.x - dr.hit0.x) / M, 0, dr.pos0[2] + (hit.z - dr.hit0.z) / M];
+    const snapped = outline ? snapPosition(d.width, d.depth, raw, f.rotation_rad[1], outline) : raw;
+    useApp.setState({ preview: { furnitureId: f.id, position: snapped } });
+  };
+  const onUp = (e: ThreeEvent<PointerEvent>) => {
+    const dr = drag.current;
+    if (!dr) return;
+    drag.current = null;
+    (e.target as unknown as Element).releasePointerCapture?.(e.pointerId);
+    if (controls) controls.enabled = true;
+    document.body.style.cursor = '';
+    if (dr.moved) {
+      const p = useApp.getState().preview?.position;
+      if (p && (p[0] !== f.position_mm[0] || p[2] !== f.position_mm[2])) void patchComponent(f.id, { position_mm: p }, `${f.label ?? 'Corpul'} mutat`);
+      else useApp.setState({ preview: null });
+    } else {
+      select(dr.picked, e.nativeEvent.shiftKey);
+    }
+  };
+
+  const selectedComp = selection.map((id) => f.components.find((c) => c.id === id)).find(Boolean) ?? null;
+
+  return (
+    <group position={toM(pos)} rotation={f.rotation_rad}>
+      <group
+        scale={preview?.scale ?? [1, 1, 1]}
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onDoubleClick={(e) => {
+          if (!interactive) return;
+          e.stopPropagation();
+          select(f.id);
+        }}
+        onPointerOver={() => interactive && (document.body.style.cursor = 'pointer')}
+        onPointerOut={() => interactive && !drag.current && (document.body.style.cursor = '')}
+      >
+        {f.components.map((c) => {
+          const front = isFront(c);
+          const variant: Variant = interior && front ? 'ghost' : selection.includes(c.id) ? 'selected' : issueIds.includes(c.id) || wholeIssue ? 'issue' : 'normal';
+          return <Part key={c.id} c={c} furnitureId={f.id} material={materials[c.material_id]} variant={variant} outlined={wholeSelected} ghost={interior && front} />;
+        })}
+      </group>
+      {interactive && (wholeSelected || selectedComp) && (
+        <Html position={[(d.width / 2) * M, d.height * M + 0.16, (d.depth / 2) * M]} center zIndexRange={[5, 0]} style={{ pointerEvents: 'none' }}>
+          <div className="dim-tag">
+            {selectedComp
+              ? `${selectedComp.label ?? selectedComp.type} · ${cmLabel(outlineSize(selectedComp).w)} × ${cmLabel(outlineSize(selectedComp).h)}`
+              : `${f.label ?? 'Corp'} · ${cmLabel(d.width)} × ${cmLabel(d.depth)} × ${cmLabel(d.height)}`}
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+}
+
+const geoCache = new Map<string, THREE.ExtrudeGeometry>();
+function panelGeometry(c: Component) {
+  const key = `${c.outline_mm.map((v) => v.join(',')).join(';')}|${c.thickness_mm}`;
+  let g = geoCache.get(key);
+  if (!g) {
+    const shape = new THREE.Shape(c.outline_mm.map(([x, y]) => new THREE.Vector2(x * M, y * M)));
+    g = new THREE.ExtrudeGeometry(shape, { depth: c.thickness_mm * M, bevelEnabled: false });
+    geoCache.set(key, g);
+  }
+  return g;
+}
+
+const VERTICAL_GRAIN = new Set(['door', 'side', 'divider', 'back']);
+
+function Part({ c, furnitureId, material, variant, outlined, ghost }: { c: Component; furnitureId: string; material: Material | undefined; variant: Variant; outlined: boolean; ghost: boolean }) {
+  const geometry = panelGeometry(c);
+  const mat = meshMaterial(material, VERTICAL_GRAIN.has(c.type), variant);
+  return (
+    <mesh
+      geometry={geometry}
+      material={mat}
+      position={toM(c.position_mm)}
+      rotation={c.rotation_rad}
+      castShadow={!ghost}
+      receiveShadow
+      userData={{ componentId: c.id, furnitureId }}
+      raycast={ghost ? noRaycast : undefined}
+    >
+      {(variant === 'selected' || outlined) && !ghost && <Edges color="#23413A" threshold={20} />}
+    </mesh>
+  );
+}
+
+// ---------- previzualizare mică (ofertă, atelier) ----------
+
+export function FurniturePreview({ furniture, className }: { furniture: Furniture[]; className?: string }) {
+  const box = useMemo(() => {
+    let maxX = 0;
+    let maxY = 0;
+    for (const f of furniture) {
+      const d = dims(f);
+      maxX = Math.max(maxX, d.width);
+      maxY = Math.max(maxY, d.height);
+    }
+    return { w: maxX * M, h: maxY * M };
+  }, [furniture]);
+  const local = useMemo(() => furniture.map((f, i) => ({ ...f, position_mm: [i * (dims(f).width + 200), 0, 0] as Vec3, rotation_rad: [0, 0, 0] as Vec3 })), [furniture]);
+  const size = Math.max(box.w, box.h);
+  return (
+    <div className={className}>
+      <Canvas shadows dpr={[1, 2]} frameloop="demand" camera={{ fov: 30, position: [box.w / 2 + size * 0.75, box.h * 0.72, size * 2.9 + 0.6], near: 0.05, far: 50 }} gl={{ preserveDrawingBuffer: true }} onCreated={({ gl, camera }) => {
+        gl.toneMapping = THREE.ACESFilmicToneMapping;
+        gl.toneMappingExposure = 0.85;
+        camera.lookAt(box.w / 2, box.h * 0.48, 0.3);
+      }}>
+        <color attach="background" args={['#EEEDEA']} />
+        <Environment />
+        <Lights />
+        <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow raycast={noRaycast}>
+          <circleGeometry args={[6, 48]} />
+          <meshStandardMaterial color="#E6E3DC" roughness={0.9} />
+        </mesh>
+        {local.map((f) => <FurnitureGroup key={f.id} f={f} outline={null} interactive={false} />)}
+      </Canvas>
+    </div>
+  );
+}

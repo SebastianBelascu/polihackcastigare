@@ -1,0 +1,127 @@
+// CONTRACTUL A2UI (FRONTEND.md §6.2, BACKEND.md §11.3).
+//
+// Agentul nu trimite cod și nu desenează layoutul: alege o componentă din catalogul
+// frontendului, îi dă proprietățile și acțiunile permise. Frontendul le randează cu
+// componentele lui și trimite înapoi doar { surfaceId, name, data }.
+//
+// Formatul exact de pe fir depinde de versiunea A2UI aleasă de echipă (de stabilit).
+// Dacă backendul trimite mesaje A2UI oficiale, se traduc în tipurile de mai jos
+// într-un singur loc: src/api/a2uiAdapter.ts.
+
+import type { MoneyMinor, Quote, RoomGeometry, ValidationIssue, Version } from './snapshot';
+import type { AgentId } from './agui';
+
+export type A2UICatalogName =
+  | 'RoomDimensionsForm'
+  | 'BudgetForm'
+  | 'FurnitureViewer'
+  | 'ComponentInspector'
+  | 'MaterialSelector'
+  | 'PriceOptions'
+  | 'ValidationIssues'
+  | 'ConfirmationDialog'
+  | 'QuotaNotice'
+  | 'VersionHistory'
+  | 'QuoteSummary';
+
+export interface A2UIAction {
+  name: string;
+  label: string;
+  primary?: boolean;
+}
+
+export interface A2UISurface<P = Record<string, unknown>> {
+  surfaceId: string;
+  component: A2UICatalogName;
+  title?: string;
+  agent?: AgentId;
+  props: P;
+  actions: A2UIAction[];
+  /** Interacțiunea suspendată la care răspunde suprafața (LangGraph interrupt). */
+  interaction_id?: string;
+}
+
+export interface A2UIUserAction {
+  surfaceId: string;
+  name: string;
+  data: Record<string, unknown>;
+  interaction_id?: string;
+  expected_version_id: string | null;
+}
+
+// ---------- proprietățile fiecărei componente din catalog ----------
+
+export interface BudgetFormProps {
+  amount_minor?: MoneyMinor | null;
+  strict?: boolean;
+  includes_tax?: boolean;
+  includes_shipping?: boolean;
+  includes_installation?: boolean;
+  note?: string;
+}
+// acțiuni: submit_budget { amount_minor, strict, includes_* } · no_budget {}
+
+export interface RoomDimensionsFormProps {
+  geometry: RoomGeometry;
+  estimated: boolean;
+  note?: string;
+}
+// acțiuni: confirm_room { geometry }
+
+export interface MaterialSelectorProps {
+  options: { material_id: string; name: string; note?: string }[];
+  selected?: string;
+  component_ids?: string[]; // gol = tot mobilierul
+}
+// acțiuni: choose_material { material_id }
+
+export interface PriceOptionsProps {
+  options: {
+    id: string;
+    title: string;
+    description: string;
+    total_minor: MoneyMinor;
+    delta_minor: MoneyMinor;
+    within_budget: boolean | null;
+    material_ids: string[];
+  }[];
+  budget_minor?: MoneyMinor | null;
+  current_total_minor?: MoneyMinor | null;
+}
+// acțiuni: choose_option { option_id } · keep_current {}
+
+export interface ValidationIssuesProps {
+  issues: ValidationIssue[];
+  alternatives: { id: string; label: string }[];
+}
+// acțiuni: choose_alternative { alternative_id } · dismiss {}
+
+export interface ConfirmationDialogProps {
+  message: string;
+  changes: string[];
+  candidate_id: string;
+}
+// acțiuni: confirm { candidate_id } · cancel { candidate_id }
+
+export interface QuotaNoticeProps {
+  used_tokens: number;
+  limit_tokens: number;
+  request_status?: 'none' | 'pending' | 'approved' | 'rejected';
+}
+// acțiuni: request_access { reason }
+
+export interface VersionHistoryProps {
+  versions: Version[];
+}
+// acțiuni: restore { version_id }
+
+export interface QuoteSummaryProps {
+  quote: Quote;
+}
+// acțiuni: open_quote {}
+
+export interface ComponentRefProps {
+  component_ids: string[];
+  note?: string;
+}
+// FurnitureViewer / ComponentInspector: frontendul selectează piesele în scena permanentă.
