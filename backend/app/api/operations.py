@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database.session import now, session_dependency, uid
-from app.services.documents import order_context
+from app.services.documents import open_blockers, order_context
 from app.database.models import (
     ActualProductionCost, DocumentationPackage, Payment, ProductionJob, ProductionOperation,
     TechnicalReview, Asset, Invoice,
@@ -39,7 +39,7 @@ def release_production(package_id: UUID, body: ReleaseInput, actor: Actor = AUTH
         return {"production_job_id": prior.id, "status": prior.status}
     review = db.scalar(select(TechnicalReview).where(TechnicalReview.package_id == package.id)
                        .order_by(TechnicalReview.created_at.desc()))
-    if (package.status != "approved" or package.manifest.get("blockers")
+    if (package.status != "approved" or open_blockers(package.manifest)
             or not review or review.decision != "approved"):
         raise HTTPException(422, "Exact package must have a valid technical approval without blockers")
     paid = db.scalar(select(func.coalesce(func.sum(Payment.amount_minor), 0)).where(

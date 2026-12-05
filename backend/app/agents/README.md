@@ -1,23 +1,36 @@
-# Agents — cei trei specialiști AI
+# Agents: cei trei specialiști AI
 
-Acest folder conține execuția OpenAI și adaptarea server-side A2A în `executors.py`.
+Fiecare agent este un **server A2A separat**, construit cu **LangChain**. LangGraph, din API, este clientul A2A. Un agent nu face nimic între cereri: lucrează doar când primește un mesaj A2A.
 
-## Roluri
+| Agent | Proces | Tools MCP |
+|---|---|---|
+| `design` | `python -m app.agents.server design` (:8101) | stare proiect, catalog, reguli, `propose_furniture`, `propose_component_changes`, `propose_move`, `propose_requirements`, validare |
+| `pricing` | `python -m app.agents.server pricing` (:8102) | stare proiect, catalog, reguli, context de preț |
+| `documentation_execution` | `python -m app.agents.server documentation_execution` (:8103) | proiect aprobat, `generate_document_package` |
 
-- **Design:** interpretează cerințe și selecții, consultă proiectul/catalogul/regulile și propune modificări prin tools.
-- **Pricing:** evaluează complexitatea și manopera excepțională pe versiunea și datele verificate ale estimării; nu calculează independent prețul final.
-- **Documentation & Execution:** citește versiunea acceptată, analizează lipsurile și coordonează exporturile; nu autorizează producția.
+`python -m app.cli.dev` pornește API-ul și toți agenții împreună.
+
+## Fișiere
+
+- `server.py`: aplicația A2A a unui agent: Agent Card, JSON-RPC, autentificare cu `SERVICE_TOKEN`, `/health`.
+- `executors.py`: prompturile, schemele de rezultat, `run_agent` (agentul LangChain) și `FurnitureExecutor` (lifecycle-ul taskului A2A).
+- `tools.py`: tools MCP transformate în tools LangChain. Tokenul de execuție este adăugat server-side și nu ajunge la model.
+- `middleware.py`: `QuotaAndTrace`. Rezervă quota înainte de fiecare apel la model și o decontează cu usage-ul real. Oprește agentul dacă rularea nu mai e activă (de exemplu clientul a închis pagina). Scrie în log fiecare pas.
 
 ## Flux de execuție
 
-1. `mount_agents` expune Agent Card și endpoint A2A pentru fiecare rol.
-2. `FurnitureExecutor` creează actualizările de lifecycle ale taskului și citește cererea autorizată.
-3. `execute_openai` verifică grantul și execuția persistentă, apoi deschide clientul MCP HTTP.
-4. Sunt oferite modelului numai tools permise rolului. Tokenul de execuție este injectat server-side, nu oferit modelului.
-5. Fiecare apel OpenAI rezervă quota; usage-ul este reconciliat la răspuns sau conservator la eșec incert.
-6. Tool calls sunt executate prin MCP, iar rezultatele revin în conversația agentului, în limita numărului de pași.
-7. Răspunsul final este validat cu schema rolului și publicat ca artefact A2A. Taskul și rezultatele sunt persistate.
+1. LangGraph trimite un mesaj A2A neblocant cu grantul de execuție și inputul, apoi urmărește taskul.
+2. `FurnitureExecutor` marchează taskul ca pornit și apelează `run_agent`.
+3. `run_agent` verifică grantul și rularea, deschide clientul MCP spre API și oferă modelului numai tools permise rolului.
+4. `create_agent` rulează bucla model → tools → model, în limita `MAX_AGENT_STEPS`. Fiecare apel la model trece prin `QuotaAndTrace`.
+5. Răspunsul final este JSON-ul schemei rolului (`ProviderStrategy`). Este validat și publicat ca artefact A2A. Taskul este persistat.
 
-Prompts, outputul brut al tools și erorile private nu sunt transmise automat în fluxul public. Limitele de timp, output și pași sunt configurate în `core/config.py`.
+Exemplu de log pentru un pas:
 
-Clientul care deleagă către agenți se află în [workflows/](../workflows/README.md); instrumentele sunt în [protocols/](../protocols/README.md).
+```text
+[design] pas 2 · model → propose_furniture {"parameters": {"width_mm": 1000, …}}
+[design] pas 2 · tokeni 1840 in / 210 out
+[design] ← propose_furniture {"candidate_id": "…", "status": "valid"}
+```
+
+Prompturile, outputul brut al tools și erorile private nu sunt transmise în fluxul public. Clientul care deleagă către agenți se află în [workflows/](../workflows/README.md); tools sunt în [protocols/](../protocols/README.md).

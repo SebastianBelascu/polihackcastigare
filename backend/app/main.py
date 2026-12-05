@@ -1,6 +1,7 @@
-"""FastAPI composition root: PostgreSQL checkpoints, agent endpoints and private MCP transport."""
+"""FastAPI composition root: PostgreSQL checkpoints, LangGraph (A2A client) and private MCP transport.
 
-import hmac
+The agents are separate A2A server processes (app/agents/server.py); see app/cli/dev.py."""
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -11,9 +12,9 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from sqlalchemy.exc import IntegrityError
 
-from app.agents.executors import mount_agents
 from app.api.routes import router
 from app.core.config import settings
+from app.core.security import valid_service_credentials
 from app.protocols.mcp import mcp
 from app.workflows.graph import build_graph
 from app.api.administration import router as administration_router
@@ -48,9 +49,7 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def internal_auth(request: Request, call_next):
         if request.url.path.startswith(("/internal/", "/mcp")):
-            expected = settings().service_token
-            supplied = request.headers.get("authorization", "")
-            if not expected or not hmac.compare_digest(supplied, f"Bearer {expected}"):
+            if not valid_service_credentials(request.headers.get("authorization", "")):
                 return JSONResponse({"detail": "Invalid service credentials"}, status_code=401)
         return await call_next(request)
 
@@ -63,7 +62,6 @@ def create_app() -> FastAPI:
     app.include_router(operations_router)
     app.include_router(logistics_router)
     app.include_router(alternatives_router)
-    mount_agents(app)
     app.mount("/mcp", mcp.streamable_http_app())
     return app
 

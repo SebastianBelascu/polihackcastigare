@@ -8,12 +8,13 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.database.session import now, uid
-from app.domain.engines import validate, wardrobe
+from app.domain.engines import validate
+from app.domain.templates import build, footprint
 from app.database.models import (
     AIQuota, ConstructionRule, DesignCandidate, Material, PriceEstimate, Project,
     ProjectVersion, Quote, ValidationResult,
 )
-from app.domain.schemas import Snapshot, WardrobeParameters
+from app.domain.schemas import FurnitureParameters, Snapshot
 from app.core.security import Actor, project_access
 
 
@@ -128,13 +129,51 @@ def commit(db: Session, actor: Actor, candidate_id: str, description: str,
     return version
 
 
-def propose_add(db, actor, project_id, version_id, parameters, position, key):
+def free_position(snapshot: Snapshot, size: tuple[float, float, float]) -> tuple[float, float, float]:
+    """First spot along the back wall, then further into the room, that collides with nothing.
+    Falls back to the corner; validation then reports why it does not fit."""
+    room = snapshot.room
+    if not room:
+        return (0, 0, 0)
+    w, _, d = size
+    boxes = []
+    for f in snapshot.furniture:
+        fw, _, fd = footprint(f)
+        x, _, z = f.position_mm
+        boxes.append((x, z, x + fw, z + fd))
+    step = 50
+    for z in range(0, int(room.depth_mm - d) + 1, step):
+        for x in range(0, int(room.width_mm - w) + 1, step):
+            if all(x + w <= bx0 or x >= bx1 or z + d <= bz0 or z >= bz1
+                   for bx0, bz0, bx1, bz1 in boxes):
+                return (float(x), 0.0, float(z))
+    return (0, 0, 0)
+
+
+def propose_add(db, actor, project_id, version_id, parameters, position, key,
+                furniture_type: str = "wardrobe"):
     snapshot = Snapshot.model_validate(exact_version(db, project_id, version_id).snapshot)
     # Deterministic ID makes replays produce the same physical furniture identifiers.
     from uuid import NAMESPACE_URL, uuid5
     furniture_id = str(uuid5(NAMESPACE_URL, f"{project_id}:{key}"))
-    snapshot.furniture.append(wardrobe(WardrobeParameters.model_validate(parameters),
-                                       furniture_id, position))
+    furniture = build(furniture_type, FurnitureParameters.model_validate(parameters), furniture_id)
+    furniture.position_mm = (tuple(float(v) for v in position) if position is not None
+                             else free_position(snapshot, footprint(furniture)))
+    snapshot.furniture.append(furniture)
+    return candidate(db, actor, project_id, version_id, snapshot, key)
+
+
+def propose_move(db, actor, project_id, version_id, furniture_id: str, position, key):
+    """Candidate with one furniture moved; feasibility (room bounds, collisions, door clearance)
+    is checked by the normal validation of the candidate."""
+    snapshot = Snapshot.model_validate(exact_version(db, project_id, version_id).snapshot)
+    target = next((f for f in snapshot.furniture if str(f.id) == str(furniture_id)), None)
+    if target is None:
+        raise HTTPException(404, "Furniture not found in this project version")
+    new_position = tuple(float(v) for v in position)
+    if all(abs(a - b) < 0.5 for a, b in zip(new_position, target.position_mm)):
+        raise HTTPException(422, "Furniture is already at this position; nothing to move")
+    target.position_mm = new_position
     return candidate(db, actor, project_id, version_id, snapshot, key)
 
 
@@ -148,13 +187,16 @@ def propose_edit(db, actor, project_id, version_id, component_ids, changes, key)
             continue
         found.update(str(c.id) for c in matching)
         if changes.get("furniture_parameters"):
-            snapshot.furniture[i] = wardrobe(
-                WardrobeParameters.model_validate(changes["furniture_parameters"]),
+            snapshot.furniture[i] = build(
+                furniture.type, FurnitureParameters.model_validate(changes["furniture_parameters"]),
                 str(furniture.id), furniture.position_mm, furniture)
         elif changes.get("material_id"):
             from uuid import UUID
             for component in matching:
                 component.material_id = UUID(changes["material_id"])
+        elif changes.get("position_mm") is not None:
+            # Component positions are local to the furniture: moving it moves every panel.
+            furniture.position_mm = tuple(float(v) for v in changes["position_mm"])
         else:
             raise HTTPException(422, "No supported change supplied")
     if targets != found or not targets:

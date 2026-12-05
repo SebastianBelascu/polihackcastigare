@@ -8,6 +8,10 @@ from uuid import UUID, uuid5
 from rectpack import MaxRectsBssf, newPacker
 
 from app.domain.schemas import Component, Furniture, Snapshot, WardrobeParameters
+from app.domain.templates import (
+    DRAWER_FRONT_MM, TEMPLATES, T as BOARD, bays, drawer_zone, footprint, limits,
+    shelf_zone_top,
+)
 
 
 def wardrobe(parameters: WardrobeParameters, furniture_id: str, position=(0, 0, 0),
@@ -62,25 +66,44 @@ def validate(snapshot: Snapshot, rules: dict, materials: dict) -> dict:
     for f in snapshot.furniture:
         p = f.parameters
         target = str(f.id)
-        for axis in ("width", "height", "depth"):
+        template = TEMPLATES[f.type]
+        for axis, (low, high) in limits(f.type, rules).items():
             value = getattr(p, axis + "_mm")
-            if not rules[f"min_{axis}_mm"] <= value <= rules[f"max_{axis}_mm"]:
-                issue("DIMENSION_LIMIT", f"{axis}: {value} mm is outside configured limits", target)
+            if not low <= value <= high:
+                issue("DIMENSION_LIMIT", f"{axis}: {value} mm is outside configured limits "
+                      f"({low}-{high} mm for {template['name']})", target)
+        for option in ("shelves", "doors", "drawers"):
+            low, high = template[option]
+            if not low <= getattr(p, option) <= high:
+                issue("TEMPLATE_OPTION", f"{template['name']}: {option} must be between "
+                      f"{low} and {high}", target)
         if f.rotation_rad != (0, 0, 0):
             issue("UNSUPPORTED_ROTATION", "This template supports axis-aligned placement", target)
-        if p.shelves and p.width_mm - 36 > rules["max_shelf_span_mm"]:
+        bay_count = bays(f.type, p.width_mm)
+        span = (p.width_mm - 2*BOARD - (bay_count - 1)*BOARD) / bay_count
+        if p.shelves and span > rules["max_shelf_span_mm"]:
             issue("SHELF_SPAN", "Shelf span exceeds the configured construction rule", target)
-        if (p.height_mm - 36) / (p.shelves + 1) < rules["min_compartment_height_mm"]:
+        if p.shelves and (shelf_zone_top(p) - BOARD) / (p.shelves + 1) < rules["min_compartment_height_mm"]:
             issue("COMPARTMENT_HEIGHT", "Too many shelves for the available height", target)
+        elif f.type == "wardrobe" and (p.height_mm - 36) < rules["min_compartment_height_mm"]:
+            issue("COMPARTMENT_HEIGHT", "Too many shelves for the available height", target)
+        if p.drawers:
+            zone = drawer_zone(p)
+            if zone < p.height_mm and p.height_mm - zone < 200:
+                issue("DRAWER_HEIGHT", f"{p.drawers} drawers of {DRAWER_FRONT_MM} mm leave too "
+                      "little height for the doors or shelves below", target)
+            if zone / p.drawers < 100:
+                issue("DRAWER_HEIGHT", "Drawer fronts would be lower than 100 mm", target)
         x, y, z = f.position_mm
-        box = (x, y, z, x+p.width_mm, y+p.height_mm, z+p.depth_mm+18)
+        fw, fh, fd = footprint(f)
+        box = (x, y, z, x+fw, y+fh, z+fd)
         if min(x, y, z) < 0:
             issue("NEGATIVE_POSITION", "Furniture must remain inside room coordinates", target)
         if snapshot.room:
             r = snapshot.room
             if box[3] > r.width_mm or box[4] > r.height_mm or box[5] > r.depth_mm:
                 issue("ROOM_BOUNDS", "Furniture does not fit in the confirmed space", target)
-            if p.doors and box[5] + rules["door_clearance_mm"] > r.depth_mm:
+            if (p.doors or p.drawers) and box[5] + rules["door_clearance_mm"] > r.depth_mm:
                 issue("DOOR_CLEARANCE", "Insufficient configured clearance in front of doors", target)
         for other, other_id in boxes:
             if all(box[i] < other[i+3] and box[i+3] > other[i] for i in range(3)):
@@ -165,27 +188,33 @@ def calculate_price(nesting: dict, offers: dict, panel_count: int,
                     assessment: dict, policy: dict, requirements: dict) -> dict:
     """Calculate costs once, then apply one markup and configured taxes."""
     missing = list(assessment.get("missing_data", []))
-    material_cost = sum(offers[s["material_id"]]["price_minor"] for s in nesting["sheets"])
+
+    def rate(value) -> Decimal:
+        # Admin-configured rates may arrive as int, float or numeric string.
+        return Decimal(str(value))
+
+    material_cost = money(sum((rate(offers[s["material_id"]]["price_minor"]) for s in nesting["sheets"]),
+                              Decimal(0)))
     hours = sum((Decimal(str(e["person_hours"])) for e in assessment["labor_estimates"]), Decimal(0))
     costs = {"materials": material_cost,
-             "cutting": panel_count * policy["cutting_per_panel_minor"],
-             "standard_assembly": panel_count * policy["assembly_per_panel_minor"],
-             "exceptional_labor": money(hours*policy["labor_hour_minor"])}
+             "cutting": money(panel_count * rate(policy["cutting_per_panel_minor"])),
+             "standard_assembly": money(panel_count * rate(policy["assembly_per_panel_minor"])),
+             "exceptional_labor": money(hours * rate(policy["labor_hour_minor"]))}
     # Door hardware, edge treatment and packaging need explicit configured allowances.
     for key in ("hardware", "edge_banding", "packaging"):
         allowance = policy.get(f"{key}_per_panel_minor")
         if allowance is None:
             missing.append(key)
         else:
-            costs[key] = panel_count * allowance
+            costs[key] = money(panel_count * rate(allowance))
     budget = requirements["budget"]
     for service in ("shipping", "installation"):
         if budget[f"includes_{service}"]:
-            rate = policy.get(f"{service}_minor")
-            if rate is None:
+            service_rate = policy.get(f"{service}_minor")
+            if service_rate is None:
                 missing.append(service)
             else:
-                costs[service] = rate
+                costs[service] = money(rate(service_rate))
     subtotal = money(Decimal(sum(costs.values())) * (1 + Decimal(str(policy["markup"]))))
     tax = money(Decimal(subtotal)*Decimal(str(policy["tax_rate"])))
     return {"cost_breakdown": costs, "missing_costs": missing,

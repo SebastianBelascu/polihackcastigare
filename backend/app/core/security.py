@@ -1,5 +1,7 @@
 """Supabase JWT verification and project-scoped role checks at trusted boundaries."""
 
+import hmac
+
 from dataclasses import dataclass
 from functools import lru_cache
 from uuid import UUID
@@ -15,6 +17,15 @@ from app.database.session import session_dependency
 from app.database.models import Project, ProjectMember, Role, User, UserRole
 
 bearer = HTTPBearer()
+
+
+def valid_service_credentials(authorization: str) -> bool:
+    """Constant-time check of the internal service bearer token (API /mcp and agent servers)."""
+    expected = settings().service_token
+    if not expected:
+        return False
+    supplied = authorization.encode("latin-1", errors="replace")
+    return hmac.compare_digest(supplied, f"Bearer {expected}".encode())
 
 
 @dataclass(frozen=True)

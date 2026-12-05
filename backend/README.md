@@ -76,8 +76,19 @@ Inițializare și pornire:
 alembic upgrade head
 python -m app.cli.setup_checkpoints
 python -m app.cli.seed
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m app.cli.dev
 ```
+
+`app.cli.dev` pornește patru procese: API-ul (LangGraph, MCP, AG-UI, REST) pe portul 8000 și câte un server A2A pentru fiecare agent: design pe 8101, pricing pe 8102, documentație pe 8103. Liniile de log sunt prefixate cu numele procesului, iar credențialele din URL-uri sunt mascate. Agenții pot rula și separat:
+
+```bash
+uvicorn app.main:app --host 127.0.0.1 --port 8000      # API
+python -m app.agents.server design                      # http://127.0.0.1:8101
+python -m app.agents.server pricing                     # http://127.0.0.1:8102
+python -m app.agents.server documentation_execution     # http://127.0.0.1:8103
+```
+
+Adresele se schimbă cu `DESIGN_AGENT_URL`, `PRICING_AGENT_URL`, `DOCUMENTATION_AGENT_URL` și `MCP_URL`. Implicit, `MCP_URL` este `AGENT_BASE_URL + /mcp/`.
 
 `seed` creează idempotent roluri, materiale, furnizor, limite constructive și politici **demo**. Aceste tarife și limite nu reprezintă un catalog industrial verificat. Cota fiscală demo este explicit 0; configurează politica firmei înainte de utilizare comercială.
 
@@ -208,15 +219,18 @@ Un run eșuat se poate relansa printr-o cerere nouă cu `runId` nou. Un run susp
 
 ## A2A și MCP
 
-Endpointuri interne, protejate cu `SERVICE_TOKEN`:
+Fiecare agent este un server A2A separat. LangGraph, din API, este clientul A2A. Toate endpointurile sunt protejate cu `SERVICE_TOKEN`:
 
 ```text
-/internal/agents/design
-/internal/agents/pricing
-/internal/agents/documentation_execution
-/internal/agents/{name}/.well-known/agent-card.json
-/mcp/
+http://127.0.0.1:8101/                              design (JSON-RPC A2A)
+http://127.0.0.1:8102/                              pricing
+http://127.0.0.1:8103/                              documentation_execution
+{agent}/.well-known/agent-card.json                 Agent Card
+{agent}/health                                      fără token
+http://127.0.0.1:8000/mcp/                          tools MCP, în API
 ```
+
+Un agent nu face nimic între cereri. La fiecare mesaj A2A creează un agent LangChain (`create_agent`), cu modelul OpenAI, tools MCP permise rolului și middleware pentru quota și log. Nodul LangGraph trimite mesajul neblocant și urmărește taskul până la un termen limită. Dacă procesul agentului nu răspunde, rularea se încheie cu `RUN_ERROR` cu codul `agent_unavailable`.
 
 LangGraph citește Agent Card și folosește transportul JSON-RPC A2A din SDK. Stările taskurilor sunt tratate explicit și taskurile sunt persistate în DB. Agenții accesează tools prin client MCP HTTP, cu grants scurte pentru agent/run/proiect/versiune. LLM-ul nu primește secretul transportului și nu poate utiliza tool-urile altui rol.
 
@@ -258,4 +272,4 @@ docker build -t furniture-backend .
 docker run --env-file .env -p 8000:8000 furniture-backend
 ```
 
-Migrările, inițializarea checkpointurilor și seed-ul se execută explicit înainte de pornire. În container, `AGENT_BASE_URL` poate rămâne `http://127.0.0.1:8000`; conexiunile Supabase trebuie să fie accesibile din container.
+Migrările, inițializarea checkpointurilor și seed-ul se execută explicit înainte de pornire. În container, `AGENT_BASE_URL` poate rămâne `http://127.0.0.1:8000`; conexiunile Supabase trebuie să fie accesibile din container. Imaginea rulează implicit numai API-ul. Agenții rulează din aceeași imagine, cu `python -m app.agents.server <agent>` și porturile 8101–8103. Pentru alte adrese se configurează `*_AGENT_URL` și `MCP_URL`.

@@ -19,6 +19,7 @@ from app.database.session import uid
 from app.database.models import (
     Asset, BOMItem, DocumentationPackage, ExecutionAssessment, Order, PriceEstimate,
     ProductionFile, ProjectVersion, Quote, NestingJob, NestingSheet, NestingPlacement,
+    Supplier, SupplierOffer,
 )
 from app.core.security import project_access
 
@@ -121,11 +122,21 @@ def order_context(db, actor, order_id: str) -> dict:
             "estimate": estimate, "items": items, "blockers": blockers}
 
 
+def open_blockers(manifest: dict) -> list[str]:
+    """Blockers a technician has not yet resolved. The deterministic blocker list stays in the
+    manifest unchanged; each resolution records who checked it, when and what they checked."""
+    resolved = {r["blocker"] for r in manifest.get("resolutions", [])}
+    return [b for b in manifest.get("blockers", []) if b not in resolved]
+
+
 async def generate_package(db, actor, order_id: str, assessment: dict) -> DocumentationPackage:
     ctx = order_context(db, actor, order_id)
+    # Lock the order: two concurrent runs must not both create a package.
+    db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     existing = db.scalar(select(DocumentationPackage).where(
         DocumentationPackage.order_id == order_id).order_by(DocumentationPackage.created_at.desc()))
-    if existing:
+    # A package is reused unless technical review rejected it: then a new one is generated.
+    if existing and existing.status != "rejected":
         return existing
     blockers = list(dict.fromkeys(ctx["blockers"] + assessment["blockers"]))
     evaluation = ExecutionAssessment(
@@ -140,16 +151,23 @@ async def generate_package(db, actor, order_id: str, assessment: dict) -> Docume
                   "explanation": assessment["explanation"], "production_authorized": False})
     db.add(package)
     db.flush()
-    outputs = [
-        ("bom", "text/csv", csv_bytes(ctx["items"])),
-        ("cut_list", "text/csv", csv_bytes(ctx["items"])),
-        ("dxf", "application/dxf", dxf_bytes(ctx["items"])),
-        ("report", "application/pdf", pdf_bytes("Preliminary manufacturing report", [
-            f"Version: {ctx['version'].id}", assessment["explanation"],
-            "Not an executable CNC program; technical review required.",
-            *[f"BLOCKER: {b}" for b in blockers], *assessment["operation_plan"]])),
-    ]
+    from app.services.commercial_docs import bom_csv, cut_list_csv, production_report_pdf
+    from app.services.projects import materials_map
     sheets = db.scalars(select(NestingSheet).where(NestingSheet.nesting_job_id == package.nesting_job_id)).all()
+    materials = materials_map(db)
+    order, version, client = ctx["order"], ctx["version"], ctx["order"].delivery_address or {}
+    # Cheapest current offer per material prices the bill of materials.
+    offers: dict = {}
+    for offer in db.scalars(select(SupplierOffer).order_by(SupplierOffer.price_minor)):
+        offers.setdefault(str(offer.material_id), offer)
+    suppliers = {s.id: s for s in db.scalars(select(Supplier))}
+    outputs = [
+        ("bom", "text/csv", bom_csv(order, sheets, materials, offers, suppliers)),
+        ("cut_list", "text/csv", cut_list_csv(order, version, ctx["items"], materials, client)),
+        ("dxf", "application/dxf", dxf_bytes(ctx["items"])),
+        ("report", "application/pdf", production_report_pdf(
+            order, version, ctx["items"], materials, client, assessment, blockers)),
+    ]
     nesting = {"job_id": package.nesting_job_id,
                "parameters": db.get(NestingJob, package.nesting_job_id).parameters,
                "sheets": [{"id": s.id, "material_id": s.material_id,
@@ -164,7 +182,7 @@ async def generate_package(db, actor, order_id: str, assessment: dict) -> Docume
     for kind, mime, content in outputs:
         asset = await store_asset(db, ctx["version"].project_id, ctx["version"].id,
                                   kind, mime, content,
-                                  f"{ctx['version'].project_id}/orders/{order_id}/{kind}")
+                                  f"{ctx['version'].project_id}/orders/{order_id}/{package.id}/{kind}")
         db.add(ProductionFile(package_id=package.id, asset_id=asset.id, type=kind))
     db.commit()
     return package

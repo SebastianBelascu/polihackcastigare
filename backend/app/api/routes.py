@@ -12,7 +12,7 @@ from ag_ui.core import (
 )
 from ag_ui.encoder import EventEncoder
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from langgraph.types import Command
 from pydantic import Field
 from pydantic import ValidationError
@@ -24,19 +24,20 @@ from sqlalchemy.orm import Session
 from app.protocols.a2ui import confirmation_surface
 from app.services.commercial import accept_quote, create_quote
 from app.database.session import now, session_dependency, uid, SessionLocal
-from app.services.documents import order_context, pdf_bytes, signed_url, store_asset
+from app.services.documents import open_blockers, order_context, signed_url, store_asset
 from app.database.models import (
     AIAccessRequest, AIQuota, AIQuotaAdjustment, Asset, ChatThread,
     DocumentationPackage, Message, PriceEstimate, PricingAssessment,
     ProductionFile, Project, ProjectMember, ProjectVersion, TechnicalReview, WorkflowRun,
-    Quote, DesignCandidate,
+    Quote, DesignCandidate, Order, Payment, Role, User,
 )
+from app.services.commercial_docs import furniture_lines, offer_pdf, order_pdf, orders_csv
 from app.services.projects import (
     candidate, commit, create_project, exact_version, materials_map,
     propose_add, propose_edit, public_snapshot,
 )
 from app.domain.schemas import (
-    AccessRequestInput, AddFurniture, ComponentEdit, Contract, CreateProject,
+    AccessRequestInput, AddFurniture, BlockerResolutionInput, ClientDetails, ComponentEdit, Contract, CreateProject,
     RequirementsUpdate, Restore, ReviewInput, RoomUpdate, Snapshot, Mutation,
 )
 from app.core.security import Actor, current_actor, project_access
@@ -99,7 +100,8 @@ def apply_candidate(db, actor, record, description):
 def add_furniture(project_id: UUID, body: AddFurniture, actor: Actor = AUTH, db: Session = DB):
     project_access(db, actor, str(project_id))
     record = propose_add(db, actor, str(project_id), str(body.expected_version_id),
-                         body.parameters.model_dump(mode="json"), body.position_mm, body.idempotency_key)
+                         body.parameters.model_dump(mode="json"), body.position_mm, body.idempotency_key,
+                         body.furniture_type)
     return apply_candidate(db, actor, record, "Furniture added")
 
 
@@ -219,6 +221,14 @@ async def agent_endpoint(body: RunAgentInput, request: Request, actor: Actor = A
         run_id = prior.values["run_id"]
     else:
         prior_run = db.get(WorkflowRun, prior.values.get("run_id")) if prior.values.get("run_id") else None
+        lease = thread.lease_until
+        if lease is not None and lease.tzinfo is None:
+            lease = lease.replace(tzinfo=now().tzinfo)
+        if (prior.next and not prior.interrupts and prior_run and prior_run.status == "running"
+                and (lease is None or lease < now())):
+            # The process died mid-run (no lease, nothing to resume): mark it abandoned.
+            prior_run.status, prior_run.ended_at = "failed", now()
+            db.commit()
         if prior.next and (prior.interrupts or not prior_run or prior_run.status != "failed"):
             raise HTTPException(409, "Resolve the existing pending workflow first")
         if project.current_version_id != str(props.expected_version_id) and props.action != "documentation":
@@ -312,8 +322,14 @@ async def agent_endpoint(body: RunAgentInput, request: Request, actor: Actor = A
                 if run:
                     run.status, run.ended_at = "failed", now()
                     session.commit()
-            code = "quota_exhausted" if isinstance(exc, HTTPException) and exc.status_code == 429 else "workflow_failed"
-            yield encoder.encode(RunErrorEvent(message="Execuția nu a putut fi finalizată.", code=code))
+            from app.workflows.graph import AgentUnavailable
+            unavailable = next((e for e in (exc, exc.__cause__, exc.__context__)
+                                if isinstance(e, AgentUnavailable)), None)
+            if unavailable:
+                yield encoder.encode(RunErrorEvent(message=str(unavailable), code="agent_unavailable"))
+            else:
+                code = "quota_exhausted" if isinstance(exc, HTTPException) and exc.status_code == 429 else "workflow_failed"
+                yield encoder.encode(RunErrorEvent(message="Execuția nu a putut fi finalizată.", code=code))
         finally:
             with SessionLocal() as session:
                 session.execute(update(ChatThread).where(ChatThread.id == thread_id).values(lease_until=None))
@@ -379,10 +395,10 @@ async def issue_quote(project_id: UUID, body: QuoteInput, actor: Actor = AUTH, d
                           str(body.expected_version_id), body.idempotency_key)
     if quote.pdf_asset_id:
         return record_dict(quote, {"idempotency_key"})
-    content = pdf_bytes("Ofertă mobilier personalizat", [f"Oferta: {quote.id}",
-        f"Versiune: {quote.version_id}", f"Total: {quote.total_minor/100:.2f} {quote.currency}",
-        f"Valabilitate: {quote.valid_until.isoformat()}",
-        "Serviciile incluse sunt cele din specificațiile confirmate."])
+    user = db.get(User, actor.id)
+    content = offer_pdf(quote, db.get(ProjectVersion, quote.version_id),
+                        db.get(PriceEstimate, quote.estimate_id), materials_map(db),
+                        {"name": user.name if user else "", "email": user.email if user else ""})
     asset = await store_asset(db, str(project_id), quote.version_id, "quote", "application/pdf", content)
     quote.pdf_asset_id = asset.id
     db.commit()
@@ -392,11 +408,36 @@ async def issue_quote(project_id: UUID, body: QuoteInput, actor: Actor = AUTH, d
 class Acceptance(Contract):
     idempotency_key: str = Field(min_length=8, max_length=200)
     accepted: Literal[True]
+    client: ClientDetails | None = None
+
+
+def confirmation_key(project_id: str, order_id: str) -> str:
+    return f"{project_id}/orders/{order_id}/confirmation"
 
 
 @router.post("/quotes/{quote_id}/accept")
-def accept(quote_id: UUID, body: Acceptance, actor: Actor = AUTH, db: Session = DB):
-    return record_dict(accept_quote(db, actor, str(quote_id), body.idempotency_key))
+async def accept(quote_id: UUID, body: Acceptance, actor: Actor = AUTH, db: Session = DB):
+    order = accept_quote(db, actor, str(quote_id), body.idempotency_key,
+                         body.client.model_dump() if body.client else None)
+    result = record_dict(order)
+    # The order confirmation is the contract's durable record (OUG 34/2014 art. 12). The order
+    # itself is already committed: a storage outage must not undo the client's acceptance.
+    try:
+        quote = db.get(Quote, order.quote_id)
+        version = db.get(ProjectVersion, quote.version_id)
+        user = db.get(User, order.accepted_by)
+        content = order_pdf(order, quote, version, db.get(PriceEstimate, quote.estimate_id),
+                            materials_map(db), order.delivery_address or {}, user.email if user else "")
+        asset = await store_asset(db, version.project_id, version.id, "order_confirmation",
+                                  "application/pdf", content,
+                                  confirmation_key(version.project_id, order.id))
+        db.commit()
+        result["confirmation_asset_id"] = asset.id
+    except Exception:
+        db.rollback()
+        logging.getLogger(__name__).exception("Order confirmation PDF failed for %s", order.id)
+        result["confirmation_asset_id"] = None
+    return result
 
 
 @router.get("/projects/{project_id}/quotes")
@@ -410,7 +451,69 @@ def list_quotes(project_id: UUID, actor: Actor = AUTH, db: Session = DB):
 @router.get("/orders/{order_id}")
 def get_order(order_id: UUID, actor: Actor = AUTH, db: Session = DB):
     ctx = order_context(db, actor, str(order_id))
-    return {**record_dict(ctx["order"]), "version_id": ctx["version"].id}
+    order = ctx["order"]
+    confirmation = db.scalar(select(Asset.id).where(
+        Asset.storage_key == confirmation_key(ctx["version"].project_id, order.id)))
+    return {**record_dict(order, {"delivery_address"}), "version_id": ctx["version"].id,
+            "client": order.delivery_address or None, "confirmation_asset_id": confirmation}
+
+
+def visible_orders(db: Session, actor: Actor, staff_only: bool = False):
+    """(order, quote, version, project) rows the actor may see: every order for admins, orders of
+    projects where they are commercial/technical staff, and (unless staff_only) their own."""
+    query = (select(Order, Quote, ProjectVersion, Project).join(Quote, Quote.id == Order.quote_id)
+             .join(ProjectVersion, ProjectVersion.id == Quote.version_id)
+             .join(Project, Project.id == ProjectVersion.project_id)
+             .order_by(Order.accepted_at.desc()))
+    if "admin" not in actor.roles:
+        staff = (select(ProjectMember.project_id).join(Role, Role.id == ProjectMember.role_id)
+                 .where(ProjectMember.user_id == actor.id,
+                        Role.name.in_(["commercial", "technical"])))
+        allowed = Project.id.in_(staff)
+        query = query.where(allowed if staff_only else or_(allowed, Project.user_id == actor.id))
+    return db.execute(query).all()
+
+
+def paid_minor(db: Session, order_id: str) -> int:
+    return sum(p.amount_minor for p in db.scalars(select(Payment).where(
+        Payment.order_id == order_id, Payment.status == "confirmed")))
+
+
+@router.get("/orders")
+def list_orders(actor: Actor = AUTH, db: Session = DB):
+    """Orders list for the workshop (and a client's own orders)."""
+    out = []
+    for order, quote, version, project in visible_orders(db, actor):
+        package = db.scalar(select(DocumentationPackage).where(
+            DocumentationPackage.order_id == order.id).order_by(DocumentationPackage.created_at.desc()))
+        out.append({**record_dict(order, {"delivery_address", "idempotency_key"}),
+                    "version_id": version.id, "project_id": project.id, "project_name": project.name,
+                    "client": order.delivery_address or None, "paid_minor": paid_minor(db, order.id),
+                    "package_id": package.id if package else None,
+                    "package_status": package.status if package else None,
+                    "confirmation_asset_id": db.scalar(select(Asset.id).where(
+                        Asset.storage_key == confirmation_key(project.id, order.id)))})
+    return out
+
+
+@router.get("/accounting/orders.csv")
+def export_orders(actor: Actor = AUTH, db: Session = DB):
+    """Orders export for the accountant: client identity (CUI for companies), VAT split and
+    deposit status. Admins see every order; commercial and technical staff see their projects."""
+    rows = visible_orders(db, actor, staff_only=True)
+    if not rows and "admin" not in actor.roles and not actor.roles & {"commercial", "technical"}:
+        raise HTTPException(403, "This export requires a commercial, technical or admin role")
+    materials = materials_map(db)
+    entries = []
+    for order, quote, version, _ in sorted(rows, key=lambda row: row[0].accepted_at):
+        paid = paid_minor(db, order.id)
+        entries.append({"order": order, "quote": quote, "client": order.delivery_address,
+                        "estimate": db.get(PriceEstimate, quote.estimate_id),
+                        "products": [f"{line['name']} {line['size']}" for line in
+                                     furniture_lines(version.snapshot, materials)],
+                        "paid_minor": paid, "status": order.status})
+    return Response(orders_csv(entries), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="comenzi.csv"'})
 
 
 @router.get("/orders/{order_id}/documents")
@@ -429,13 +532,38 @@ def technical_review(package_id: UUID, body: ReviewInput, actor: Actor = AUTH, d
         raise HTTPException(404, "Package not found")
     ctx = order_context(db, actor, package.order_id)
     project_access(db, actor, ctx["version"].project_id, {"technical"})
-    if body.decision == "approved" and package.manifest.get("blockers"):
+    if body.decision == "approved" and open_blockers(package.manifest):
         raise HTTPException(422, "Resolve manufacturing blockers before technical approval")
     db.add(TechnicalReview(package_id=package.id, reviewer_id=actor.id,
                             decision=body.decision, comments=body.comments))
     package.status = body.decision
     db.commit()
     return record_dict(package)
+
+
+@router.post("/documentation/{package_id}/blockers/resolve")
+def resolve_blocker(package_id: UUID, body: BlockerResolutionInput, actor: Actor = AUTH,
+                    db: Session = DB):
+    """A technician confirms they checked one manufacturing blocker by hand (e.g. defined the
+    hardware drilling and joint tolerances). The note is kept with the package as evidence."""
+    package = db.scalar(select(DocumentationPackage).where(
+        DocumentationPackage.id == str(package_id)).with_for_update())
+    if not package:
+        raise HTTPException(404, "Package not found")
+    ctx = order_context(db, actor, package.order_id)
+    project_access(db, actor, ctx["version"].project_id, {"technical"})
+    if package.status != "preliminary":
+        raise HTTPException(409, "Only a package awaiting technical review can change")
+    if body.blocker not in package.manifest.get("blockers", []):
+        raise HTTPException(404, "Blocker not found in this package")
+    if body.blocker in open_blockers(package.manifest):
+        resolution = {"blocker": body.blocker, "note": body.note.strip(),
+                      "resolved_by": actor.id, "resolved_at": now().isoformat()}
+        # Reassign: the JSON column does not track in-place mutation.
+        package.manifest = {**package.manifest,
+                            "resolutions": [*package.manifest.get("resolutions", []), resolution]}
+        db.commit()
+    return {**record_dict(package), "open_blockers": open_blockers(package.manifest)}
 
 
 @router.post("/assessments/{assessment_id}/review")
@@ -531,6 +659,6 @@ async def download_asset(asset_id: UUID, actor: Actor = AUTH, db: Session = DB):
     if not asset:
         raise HTTPException(404, "Asset not found")
     project_access(db, actor, asset.project_id)
-    if asset.type not in {"upload", "quote"}:
+    if asset.type not in {"upload", "quote", "order_confirmation"}:
         project_access(db, actor, asset.project_id, {"technical", "designer"})
     return {"url": await signed_url(asset), "expires_in": 300}

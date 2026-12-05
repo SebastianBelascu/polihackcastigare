@@ -16,19 +16,24 @@ from app.services.documents import generate_package, order_context
 from app.database.models import AgentEvent, AgentRun, DesignCandidate, ValidationResult
 from app.services.projects import (
     candidate, construction_rules, exact_version, materials_map, propose_add, propose_edit,
+    propose_move as propose_move_candidate,
 )
 from uuid import UUID
 
 from pydantic import Field
 
-from app.domain.schemas import Contract, Requirements, Snapshot, TechnicalAssessment, WardrobeParameters
+from app.domain.schemas import (
+    Contract, FurnitureParameters, FurnitureType, Requirements, Snapshot, TechnicalAssessment,
+)
+from app.domain.templates import template_specs
 from app.core.security import actor_from_db, project_access
 
 class ComponentChanges(Contract):
     """Exactly one change: a catalog material for the selected components, or new parent parameters."""
     material_id: UUID | None = Field(default=None, description="Material UUID from get_catalog")
-    furniture_parameters: WardrobeParameters | None = Field(
-        default=None, description="Complete new wardrobe parameters (mm, material UUIDs from get_catalog)")
+    furniture_parameters: FurnitureParameters | None = Field(
+        default=None, description="Complete new parameters of the selected furniture (mm, material "
+                                  "UUIDs from get_catalog); its type stays the same")
 
 
 mcp = FastMCP("Furniture domain tools", stateless_http=True, json_response=True,
@@ -36,7 +41,7 @@ mcp = FastMCP("Furniture domain tools", stateless_http=True, json_response=True,
 
 TOOL_RIGHTS = {
     "design": {"get_project_state", "get_catalog", "get_construction_rules",
-               "propose_furniture", "propose_component_changes", "validate_candidate",
+               "propose_furniture", "propose_component_changes", "propose_move", "validate_candidate",
                "propose_requirements", "search_similar_projects"},
     "pricing": {"get_project_state", "get_catalog", "get_construction_rules", "get_pricing_context"},
     "documentation_execution": {"get_approved_project", "generate_document_package"},
@@ -93,23 +98,36 @@ def get_catalog(execution_token: str) -> dict:
 
 @mcp.tool()
 def get_construction_rules(execution_token: str) -> dict:
-    """Retrieve actual configured limits for supported parametric wardrobes."""
+    """Configured construction rules plus every supported furniture template (bed, nightstand,
+    dresser, desk, bookcase, TV unit, wardrobe): dimension limits, allowed shelves/doors/drawers
+    and sensible defaults."""
     with tool_context(execution_token, "get_construction_rules") as (db, _, grant):
-        return construction_rules(db)
+        rules = construction_rules(db)
+        return {**rules, "templates": template_specs(rules)}
 
 
 @mcp.tool()
-def propose_furniture(execution_token: str, parameters: WardrobeParameters,
+def propose_furniture(execution_token: str, parameters: FurnitureParameters,
+                      furniture_type: FurnitureType = "wardrobe",
                       position_mm: list[float] | None = None) -> dict:
-    """Create and validate a wardrobe candidate; does not commit the design.
-    Dimensions are in mm; material_id and back_material_id are material UUIDs from get_catalog."""
+    """Create and validate one new piece of furniture as a candidate; does not commit the design.
+    furniture_type: wardrobe, bed, nightstand, dresser, desk, bookcase or tv_unit (limits and
+    allowed shelves/doors/drawers per type: get_construction_rules -> templates).
+    Dimensions are in mm; material_id and back_material_id are material UUIDs from get_catalog.
+    Omit position_mm to place it automatically in the first free spot along the back wall."""
     # Typed parameters give the model the exact schema; services keep receiving plain JSON.
     parameters = parameters.model_dump(mode="json")
     with tool_context(execution_token, "propose_furniture") as (db, actor, grant):
         record = propose_add(db, actor, grant["project_id"], grant["version_id"], parameters,
-                             position_mm or [0, 0, 0], operation_key(grant, "create", {
-                                 "parameters": parameters, "position": position_mm}))
-        return {"candidate_id": record.id, "status": record.status}
+                             position_mm, operation_key(grant, "create", {
+                                 "type": furniture_type, "parameters": parameters,
+                                 "position": position_mm}), furniture_type)
+        result = {"candidate_id": record.id, "status": record.status}
+        if record.status != "valid":
+            validation = db.scalar(select(ValidationResult).where(
+                ValidationResult.candidate_id == record.id))
+            result["issues"] = [i["message"] for i in validation.issues if i["severity"] == "error"]
+        return result
 
 
 @mcp.tool()
@@ -122,6 +140,33 @@ def propose_component_changes(execution_token: str, changes: ComponentChanges) -
                               operation_key(grant, "edit", changes))
         return {"candidate_id": record.id, "status": record.status,
                 "requires_confirmation": bool(changes.get("furniture_parameters"))}
+
+
+@mcp.tool()
+def propose_move(execution_token: str, furniture_id: UUID,
+                 position_mm: list[float] = Field(min_length=3, max_length=3)) -> dict:
+    """Move one piece of furniture to an absolute position; does not commit the design.
+    position_mm is [x, y, z] in mm, the furniture's back-left-bottom corner in the room frame:
+    x from the left wall along the room width, y = 0 on the floor, z from the back wall towards
+    the room (doors face +z). Read current positions and room size with get_project_state.
+    The candidate is validated (inside the room, no collisions, clearance in front of doors)."""
+    with tool_context(execution_token, "propose_move") as (db, actor, grant):
+        record = propose_move_candidate(db, actor, grant["project_id"], grant["version_id"],
+                                        str(furniture_id), position_mm, operation_key(grant, "move", {
+                                            "furniture_id": str(furniture_id), "position": position_mm}))
+        result = {"candidate_id": record.id, "status": record.status}
+        if record.status != "valid":
+            # Give the agent what it needs to correct the position itself.
+            snapshot = Snapshot.model_validate(record.proposed_snapshot)
+            moved = next(f for f in snapshot.furniture if str(f.id) == str(furniture_id))
+            validation = db.scalar(select(ValidationResult).where(ValidationResult.candidate_id == record.id))
+            result["issues"] = validation.issues if validation else []
+            if snapshot.room:
+                p = moved.parameters
+                result["allowed_range_mm"] = {
+                    "x": [0, snapshot.room.width_mm - p.width_mm],
+                    "z": [0, snapshot.room.depth_mm - p.depth_mm - 18]}
+        return result
 
 
 def operation_key(grant, action, payload):

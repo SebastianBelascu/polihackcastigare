@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     documentation_model: str = "gpt-4.1-mini"
     service_token: str = ""
     agent_base_url: str = "http://127.0.0.1:8000"
+    # Each agent is its own A2A server process; the API (LangGraph) is their A2A client.
+    design_agent_url: str = "http://127.0.0.1:8101"
+    pricing_agent_url: str = "http://127.0.0.1:8102"
+    documentation_agent_url: str = "http://127.0.0.1:8103"
+    # MCP tools stay in the API process; agents reach them over HTTP.
+    mcp_url: str = ""
     cors_origins: list[str] = ["http://localhost:3000"]
     default_quota_tokens: int = Field(default=100000, ge=0)
     max_output_tokens: int = Field(default=2000, ge=128, le=16000)
@@ -44,8 +50,26 @@ def settings() -> Settings:
         documentation_model=os.getenv("DOCUMENTATION_MODEL", "gpt-4.1-mini"),
         service_token=os.getenv("SERVICE_TOKEN", ""),
         agent_base_url=os.getenv("AGENT_BASE_URL", "http://127.0.0.1:8000"),
+        design_agent_url=os.getenv("DESIGN_AGENT_URL", "http://127.0.0.1:8101"),
+        pricing_agent_url=os.getenv("PRICING_AGENT_URL", "http://127.0.0.1:8102"),
+        documentation_agent_url=os.getenv("DOCUMENTATION_AGENT_URL", "http://127.0.0.1:8103"),
+        mcp_url=os.getenv("MCP_URL", ""),
         cors_origins=json.loads(os.getenv("CORS_ORIGINS", '["http://localhost:3000"]')),
         default_quota_tokens=int(os.getenv("DEFAULT_QUOTA_TOKENS", "100000")),
         max_output_tokens=int(os.getenv("MAX_OUTPUT_TOKENS", "2000")),
         max_agent_steps=int(os.getenv("MAX_AGENT_STEPS", "8")),
     )
+
+
+AGENT_URL_FIELDS = {"design": "design_agent_url", "pricing": "pricing_agent_url",
+                    "documentation_execution": "documentation_agent_url"}
+
+
+def agent_url(agent: str) -> str:
+    """Allowlisted A2A endpoint of one agent server (also the URL its Agent Card advertises)."""
+    return getattr(settings(), AGENT_URL_FIELDS[agent]).rstrip("/")
+
+
+def mcp_url() -> str:
+    cfg = settings()
+    return cfg.mcp_url or cfg.agent_base_url.rstrip("/") + "/mcp/"

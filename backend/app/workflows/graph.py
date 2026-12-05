@@ -2,12 +2,13 @@
 
 import asyncio
 import json
+import time
 from typing import Any, TypedDict
 
 import httpx
 from a2a.client.transports.jsonrpc import JsonRpcTransport
 from a2a.types import (
-    AgentCard, Message, MessageSendParams, Part, Role as A2ARole,
+    AgentCard, Message, MessageSendConfiguration, MessageSendParams, Part, Role as A2ARole,
     Task, TaskQueryParams, TaskState, TextPart,
 )
 from fastapi import HTTPException
@@ -16,7 +17,7 @@ from langgraph.types import interrupt
 from sqlalchemy import select
 
 from app.services.commercial import finish_estimate, prepare_estimate
-from app.core.config import settings
+from app.core.config import agent_url, settings
 from app.database.session import SessionLocal, now, uid
 from app.database.models import AgentRun, AgentSession, DesignCandidate
 from app.services.projects import commit
@@ -43,6 +44,20 @@ class WorkflowState(TypedDict, total=False):
     response: str
     result: dict[str, Any]
     requested_action: str
+
+
+AGENT_LABELS = {"design": "de design", "pricing": "de preț",
+                "documentation_execution": "de documentație"}
+# Worst case of one agent: max_agent_steps model calls of up to 90 s each, plus tools.
+AGENT_DEADLINE_S = 600
+
+
+class AgentUnavailable(RuntimeError):
+    """The agent's A2A server is not reachable (process stopped or wrong URL)."""
+
+    def __init__(self, agent: str):
+        super().__init__(f"Agentul {AGENT_LABELS.get(agent, agent)} nu răspunde. "
+                         "Verifică dacă procesul lui rulează.")
 
 
 def agent_execution_key(state: WorkflowState, agent: str) -> str:
@@ -79,10 +94,14 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
     grant = execution_grant(agent, state["user_id"], state["project_id"],
                             state["version_id"], run_id, extra)
     try:
-        async with httpx.AsyncClient(timeout=180, headers={
+        async with httpx.AsyncClient(timeout=30, headers={
             "Authorization": f"Bearer {settings().service_token}"}) as http:
-            url = settings().agent_base_url+f"/internal/agents/{agent}"
-            card_response = await http.get(url + "/.well-known/agent-card.json")
+            # Each agent is its own A2A server; only the configured URL is trusted.
+            url = agent_url(agent)
+            try:
+                card_response = await http.get(url + "/.well-known/agent-card.json")
+            except httpx.TransportError as exc:
+                raise AgentUnavailable(agent) from exc
             card_response.raise_for_status()
             card = AgentCard.model_validate(card_response.json())
             if card.url != url:
@@ -91,7 +110,10 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
             message = Message(role=A2ARole.user, message_id=message_id, context_id=context_id,
                               parts=[Part(root=TextPart(text=json.dumps({
                                   "execution_token": grant, "input": payload})))])
-            task = await client.send_message(MessageSendParams(message=message))
+            # Non-blocking: the agent works in its own process and is polled until a deadline.
+            task = await client.send_message(MessageSendParams(
+                message=message, configuration=MessageSendConfiguration(
+                    blocking=False, accepted_output_modes=["application/json"])))
             if not isinstance(task, Task):
                 raise RuntimeError("Agent did not return an A2A task")
             with SessionLocal() as db:
@@ -99,7 +121,9 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
                 record.a2a_task_id = task.id
                 db.get(AgentSession, record.session_id).a2a_context_id = task.context_id
                 db.commit()
-            for attempt in range(60):
+            deadline = time.monotonic() + AGENT_DEADLINE_S
+            attempt = 0
+            while True:
                 if task.status.state == TaskState.completed:
                     break
                 if task.status.state in (TaskState.failed, TaskState.canceled, TaskState.rejected,
@@ -109,10 +133,14 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
                         if failed.result.get("error_code") == "quota_exhausted":
                             raise HTTPException(429, "quota_exhausted")
                     raise RuntimeError(f"A2A task stopped: {task.status.state}")
+                if time.monotonic() > deadline:
+                    raise TimeoutError("A2A task deadline reached")
                 await asyncio.sleep(min(0.5 + attempt * 0.1, 2))
-                task = await client.get_task(TaskQueryParams(id=task.id))
-            else:
-                raise TimeoutError("A2A task deadline reached")
+                attempt += 1
+                try:
+                    task = await client.get_task(TaskQueryParams(id=task.id))
+                except httpx.TransportError as exc:
+                    raise AgentUnavailable(agent) from exc
             outputs = [part.root.data for artifact in task.artifacts or [] for part in artifact.parts
                        if hasattr(part.root, "data")]
             if len(outputs) != 1:
@@ -173,8 +201,12 @@ def build_graph(checkpointer):
                                 "candidate_id": candidate.id, "status": candidate.status,
                                 "validation": {"status": validation.status,
                                                "issues": validation.issues}}}
-        return {"response": result.message, "candidate_id": str(result.candidate_id)
-                if result.candidate_id else None, "requested_action": result.requested_action}
+        update = {"response": result.message, "candidate_id": str(result.candidate_id)
+                  if result.candidate_id else None, "requested_action": result.requested_action}
+        if not result.candidate_id and result.clarification:
+            # The client can answer with a structured form (A2UI) instead of free text.
+            update["result"] = {"needs_details": True, "clarification": result.clarification}
+        return update
 
     def approve(state):
         # This node has no effects before interrupt; replay cannot create duplicate versions.
@@ -193,9 +225,18 @@ def build_graph(checkpointer):
         if not state["approved"]:
             return {"response": "Propunerea nu a fost aplicată."}
         with SessionLocal() as db:
-            version = commit(db, actor_from_db(db, state["user_id"]), state["candidate_id"],
-                             state["message"], source="agent")
-            return {"version_id": version.id, "result": {"version_id": version.id}}
+            try:
+                version = commit(db, actor_from_db(db, state["user_id"]), state["candidate_id"],
+                                 state["message"], source="agent")
+            except HTTPException as exc:
+                if exc.status_code != 409:
+                    raise
+                # Another edit was saved meanwhile: the proposal is based on an old version.
+                return {"approved": False, "result": {"status": "stale"},
+                        "response": "Proiectul s-a schimbat între timp, așa că propunerea nu "
+                                    "mai poate fi aplicată. Spune-mi din nou ce vrei și fac una nouă."}
+            return {"version_id": version.id, "result": {"version_id": version.id},
+                    "response": f"Am salvat modificarea: versiunea {version.version_number}."}
 
     def prepare(state):
         with SessionLocal() as db:
@@ -227,7 +268,8 @@ def build_graph(checkpointer):
         from app.database.models import DocumentationPackage
         with SessionLocal() as db:
             package = db.scalar(select(DocumentationPackage).where(
-                DocumentationPackage.order_id == state["order_id"]))
+                DocumentationPackage.order_id == state["order_id"])
+                .order_by(DocumentationPackage.created_at.desc()))
             if not package:
                 raise RuntimeError("Technical agent did not generate the required artifacts")
             return {"response": assessment.explanation,

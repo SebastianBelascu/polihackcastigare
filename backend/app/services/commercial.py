@@ -137,6 +137,8 @@ def create_quote(db, actor, project_id: str, estimate_id: str, expected_version:
             return prior
     project = db.scalar(select(Project).where(Project.id == project_id).with_for_update()
                         .execution_options(populate_existing=True))
+    if project.status == "ordered":
+        raise HTTPException(409, "Project already has an order")
     estimate = db.get(PriceEstimate, estimate_id)
     if (not estimate or estimate.version_id != expected_version
             or project.current_version_id != expected_version):
@@ -164,7 +166,7 @@ def create_quote(db, actor, project_id: str, estimate_id: str, expected_version:
     return quote
 
 
-def accept_quote(db, actor, quote_id: str, key: str) -> Order:
+def accept_quote(db, actor, quote_id: str, key: str, client: dict | None = None) -> Order:
     quote = db.get(Quote, quote_id)
     if not quote:
         raise HTTPException(404, "Quote not found")
@@ -182,6 +184,12 @@ def accept_quote(db, actor, quote_id: str, key: str) -> Order:
     existing = db.scalar(select(Order).where(Order.quote_id == quote.id))
     if existing:
         return existing
+    # One order per project: another accepted quote of the same project blocks this one.
+    other = db.scalar(select(Order.id).join(Quote, Quote.id == Order.quote_id)
+                      .join(ProjectVersion, ProjectVersion.id == Quote.version_id)
+                      .where(ProjectVersion.project_id == project.id).limit(1))
+    if other or project.status == "ordered":
+        raise HTTPException(409, "Project already has an order")
     if (quote.status != "sent" or quote.valid_until.replace(tzinfo=now().tzinfo) <= now()
             or project.current_version_id != quote.version_id):
         raise HTTPException(409, "Quote expired, superseded or not current")
@@ -190,6 +198,7 @@ def accept_quote(db, actor, quote_id: str, key: str) -> Order:
         raise HTTPException(409, "Quote estimate is no longer complete")
     order = Order(id=uid(), quote_id=quote.id, accepted_by=actor.id,
                   total_minor=quote.total_minor, currency=quote.currency, idempotency_key=key,
+                  delivery_address=client or {},
                   deposit_required_minor=(money(Decimal(quote.total_minor) * Decimal(str(
                       estimate.pricing_rules_snapshot.get("deposit_ratio", "1"))))
                       if estimate.pricing_rules_snapshot.get("payment_required") else 0))
