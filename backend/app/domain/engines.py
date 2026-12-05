@@ -1,0 +1,195 @@
+"""Deterministic panel geometry, feasibility, nesting and integer-money calculations."""
+
+from collections import defaultdict
+from decimal import Decimal, ROUND_HALF_UP
+from math import pi
+from uuid import UUID, uuid5
+
+from rectpack import MaxRectsBssf, newPacker
+
+from app.domain.schemas import Component, Furniture, Snapshot, WardrobeParameters
+
+
+def wardrobe(parameters: WardrobeParameters, furniture_id: str, position=(0, 0, 0),
+             previous: Furniture | None = None) -> Furniture:
+    """Regenerate dependent panels, preserving IDs and per-panel material overrides."""
+    p = parameters
+    w, h, d = p.width_mm, p.height_mm, p.depth_mm
+    t, back = 18, 3  # Supported template is explicitly tied to 18 mm / 3 mm materials.
+    parts = []
+    old = {str(c.id): c for c in previous.components} if previous else {}
+
+    def panel(key, kind, width, height, thickness, origin, rotation=(0, 0, 0), material=None):
+        cid = uuid5(UUID(furniture_id), key)
+        material = material or p.material_id
+        previous_material = (previous.parameters.back_material_id if kind == "back"
+                             else previous.parameters.material_id) if previous else None
+        if str(cid) in old and previous and material == previous_material:
+            material = old[str(cid)].material_id
+        parts.append(Component(
+            id=cid, type=kind, name=key, outline_mm=[(0, 0), (width, 0),
+                                                   (width, height), (0, height)],
+            thickness_mm=thickness, position_mm=origin, rotation_rad=rotation,
+            material_id=material,
+        ))
+
+    # Local XY panel extrusion along Z; rotations place boards in the cabinet frame.
+    panel("left", "side", d, h, t, (t, 0, 0), (0, -pi / 2, 0))
+    panel("right", "side", d, h, t, (w, 0, 0), (0, -pi / 2, 0))
+    panel("bottom", "horizontal", w - 2*t, d, t, (t, t, 0), (pi / 2, 0, 0))
+    panel("top", "horizontal", w - 2*t, d, t, (t, h, 0), (pi / 2, 0, 0))
+    panel("back", "back", w, h, back, (0, 0, 0), material=p.back_material_id)
+    for i in range(p.shelves):
+        y = t + (h - 2*t) * (i + 1) / (p.shelves + 1)
+        panel(f"shelf_{i+1}", "shelf", w - 2*t, d - back, t,
+              (t, y, back), (pi / 2, 0, 0))
+    for i in range(p.doors):
+        door_w = (w - (p.doors + 1)*2) / p.doors
+        panel(f"door_{i+1}", "door", door_w, h - 4, t,
+              (2 + i*(door_w + 2), 2, d))
+    return Furniture(id=UUID(furniture_id), parameters=p, position_mm=position, components=parts)
+
+
+def validate(snapshot: Snapshot, rules: dict, materials: dict) -> dict:
+    """Apply configured template limits and axis-aligned room/cabinet constraints."""
+    issues = []
+
+    def issue(code, message, target=None, severity="error"):
+        issues.append({"code": code, "message": message,
+                       "component_id": target, "severity": severity})
+
+    boxes = []
+    for f in snapshot.furniture:
+        p = f.parameters
+        target = str(f.id)
+        for axis in ("width", "height", "depth"):
+            value = getattr(p, axis + "_mm")
+            if not rules[f"min_{axis}_mm"] <= value <= rules[f"max_{axis}_mm"]:
+                issue("DIMENSION_LIMIT", f"{axis}: {value} mm is outside configured limits", target)
+        if f.rotation_rad != (0, 0, 0):
+            issue("UNSUPPORTED_ROTATION", "This template supports axis-aligned placement", target)
+        if p.shelves and p.width_mm - 36 > rules["max_shelf_span_mm"]:
+            issue("SHELF_SPAN", "Shelf span exceeds the configured construction rule", target)
+        if (p.height_mm - 36) / (p.shelves + 1) < rules["min_compartment_height_mm"]:
+            issue("COMPARTMENT_HEIGHT", "Too many shelves for the available height", target)
+        x, y, z = f.position_mm
+        box = (x, y, z, x+p.width_mm, y+p.height_mm, z+p.depth_mm+18)
+        if min(x, y, z) < 0:
+            issue("NEGATIVE_POSITION", "Furniture must remain inside room coordinates", target)
+        if snapshot.room:
+            r = snapshot.room
+            if box[3] > r.width_mm or box[4] > r.height_mm or box[5] > r.depth_mm:
+                issue("ROOM_BOUNDS", "Furniture does not fit in the confirmed space", target)
+            if p.doors and box[5] + rules["door_clearance_mm"] > r.depth_mm:
+                issue("DOOR_CLEARANCE", "Insufficient configured clearance in front of doors", target)
+        for other, other_id in boxes:
+            if all(box[i] < other[i+3] and box[i+3] > other[i] for i in range(3)):
+                issue("COLLISION", f"Furniture overlaps {other_id}", target)
+        boxes.append((box, target))
+        for c in f.components:
+            mat = materials.get(str(c.material_id))
+            if mat is None:
+                issue("UNKNOWN_MATERIAL", "Material not found in authorized catalog", str(c.id))
+            elif float(mat["thickness_mm"]) != c.thickness_mm:
+                issue("MATERIAL_THICKNESS", "Material thickness is incompatible with panel", str(c.id))
+            if any(v < 0 for point in c.outline_mm for v in point):
+                issue("INVALID_PANEL", "Panel outline cannot have negative dimensions", str(c.id))
+            if (max(p[0] for p in c.outline_mm) <= min(p[0] for p in c.outline_mm)
+                    or max(p[1] for p in c.outline_mm) <= min(p[1] for p in c.outline_mm)):
+                issue("EMPTY_PANEL", "Panel must have positive width and height", str(c.id))
+    if snapshot.room and snapshot.room.measurements_status != "confirmed":
+        issue("UNCONFIRMED_ROOM", "Room measurements require confirmation", severity="warning")
+    errors = any(i["severity"] == "error" for i in issues)
+    return {"status": "invalid" if errors else "valid", "issues": issues,
+            "rules_snapshot": rules}
+
+
+def derive_bom(snapshot: Snapshot) -> list[dict]:
+    """One BOM row per physical panel; never infer manufacturing quantities from chat."""
+    return [{"component_ref": str(c.id), "material_id": str(c.material_id), "quantity": 1,
+             "geometry": {"width_mm": c.outline_mm[1][0], "height_mm": c.outline_mm[2][1],
+                          "thickness_mm": c.thickness_mm},
+             "specifications": {"name": c.name, "type": c.type,
+                                "edge_banding": c.edge_banding, "drillings": c.drillings}}
+            for f in snapshot.furniture for c in f.components]
+
+
+def nest(items: list[dict], materials: dict, kerf=4, margin=10) -> dict:
+    """Heuristic rectangular packing; grain-required sheets conservatively forbid rotation."""
+    groups = defaultdict(list)
+    for item in items:
+        groups[item["material_id"]].append(item)
+    sheets, placements = [], []
+    used_area = Decimal(0)
+    total_area = Decimal(0)
+    for material_id, group in groups.items():
+        mat = materials[material_id]
+        sw, sh = float(mat["sheet_width_mm"]), float(mat["sheet_length_mm"])
+        # Decimal prevents fractional dimensions being truncated by the packing engine.
+        packer = newPacker(pack_algo=MaxRectsBssf, rotation=not mat["grain_required"])
+        instances = {}
+        for item in group:
+            for instance in range(item["quantity"]):
+                key = (item["id"], instance + 1)
+                g = item["geometry"]
+                w, h = Decimal(str(g["width_mm"])), Decimal(str(g["height_mm"]))
+                instances[key] = (w, h)
+                packer.add_rect(w + kerf, h + kerf, rid=key)
+                used_area += w*h
+        packer.add_bin(Decimal(str(sw-2*margin+kerf)),
+                       Decimal(str(sh-2*margin+kerf)), count=len(instances))
+        packer.pack()
+        if len(packer.rect_list()) != len(instances):
+            raise ValueError(f"Panels cannot fit sheet constraints for {material_id}")
+        offset = len(sheets)
+        for _ in packer:
+            sheets.append({"material_id": material_id, "width_mm": sw, "length_mm": sh})
+            total_area += Decimal(str(sw))*Decimal(str(sh))
+        for bin_id, x, y, w, h, key in packer.rect_list():
+            original_w, _ = instances[key]
+            placements.append({"sheet_index": offset+bin_id, "bom_item_id": key[0],
+                               "instance_number": key[1],
+                               "position_mm": [float(x+margin), float(y+margin)],
+                               "rotation_rad": 0 if w-kerf == original_w else pi/2})
+    return {"sheets": sheets, "placements": placements,
+            "utilization": float(used_area/total_area) if total_area else 0,
+            "parameters": {"kerf_mm": kerf, "margin_mm": margin,
+                           "guillotine_verified": False, "globally_optimal": False}}
+
+
+def money(value: Decimal) -> int:
+    return int(value.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def calculate_price(nesting: dict, offers: dict, panel_count: int,
+                    assessment: dict, policy: dict, requirements: dict) -> dict:
+    """Calculate costs once, then apply one markup and configured taxes."""
+    missing = list(assessment.get("missing_data", []))
+    material_cost = sum(offers[s["material_id"]]["price_minor"] for s in nesting["sheets"])
+    hours = sum((Decimal(str(e["person_hours"])) for e in assessment["labor_estimates"]), Decimal(0))
+    costs = {"materials": material_cost,
+             "cutting": panel_count * policy["cutting_per_panel_minor"],
+             "standard_assembly": panel_count * policy["assembly_per_panel_minor"],
+             "exceptional_labor": money(hours*policy["labor_hour_minor"])}
+    # Door hardware, edge treatment and packaging need explicit configured allowances.
+    for key in ("hardware", "edge_banding", "packaging"):
+        allowance = policy.get(f"{key}_per_panel_minor")
+        if allowance is None:
+            missing.append(key)
+        else:
+            costs[key] = panel_count * allowance
+    budget = requirements["budget"]
+    for service in ("shipping", "installation"):
+        if budget[f"includes_{service}"]:
+            rate = policy.get(f"{service}_minor")
+            if rate is None:
+                missing.append(service)
+            else:
+                costs[service] = rate
+    subtotal = money(Decimal(sum(costs.values())) * (1 + Decimal(str(policy["markup"]))))
+    tax = money(Decimal(subtotal)*Decimal(str(policy["tax_rate"])))
+    return {"cost_breakdown": costs, "missing_costs": missing,
+            "subtotal_minor": subtotal if not missing else None,
+            "tax_minor": tax if not missing else None,
+            "total_minor": subtotal+tax if not missing else None,
+            "status": "incomplete" if missing else "complete"}
