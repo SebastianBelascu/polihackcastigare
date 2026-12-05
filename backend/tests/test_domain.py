@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from io import StringIO
+from math import pi
 
 import ezdxf
 import pytest
@@ -10,7 +11,7 @@ from sqlalchemy import select
 
 from app.services.commercial import accept_quote, create_quote, finish_estimate, prepare_estimate
 from app.database.session import uid
-from app.services.documents import csv_bytes, dxf_bytes, pdf_bytes
+from app.services.documents import csv_bytes, dxf_bytes, pdf_bytes, saved_nesting
 from app.domain.engines import derive_bom, nest, validate, wardrobe
 from app.database.models import BOMItem, Project, ProjectVersion, User
 from app.services.projects import (
@@ -177,10 +178,34 @@ def test_exports_are_real_inspectable_artifacts(db, actor):
     items = db.scalars(select(BOMItem).where(BOMItem.bom_id == prepared["bom_id"])).all()
     csv = csv_bytes(items)
     assert csv.decode("utf-8-sig").count("\n") == len(items)+1
-    doc = ezdxf.read(StringIO(dxf_bytes(items).decode()))
-    assert len(doc.modelspace().query("LWPOLYLINE")) == len(items)
+    nesting = saved_nesting(db, prepared["nesting_job_id"], prepared["bom_id"])
+    doc = ezdxf.read(StringIO(dxf_bytes(items, nesting).decode()))
+    assert len(doc.modelspace().query('LWPOLYLINE[layer=="CUT"]')) == sum(item.quantity for item in items)
+    assert len(doc.modelspace().query('LWPOLYLINE[layer=="SHEETS"]')) == len(nesting["sheets"])
     assert doc.units == 4
     assert pdf_bytes("Test", ["Real generated report"]).startswith(b"%PDF-")
+
+
+def test_dxf_places_every_bom_instance_with_its_nesting_rotation():
+    item = BOMItem(id=uid(), component_ref=uid(), material_id=uid(), quantity=2,
+                   geometry={"width_mm": 100, "height_mm": 50, "thickness_mm": 18})
+    nesting = {"sheets": [{
+        "id": uid(), "material_id": item.material_id, "width_mm": 300, "length_mm": 200,
+        "placements": [
+            {"bom_item_id": item.id, "instance_number": 1, "position_mm": [10, 20], "rotation_rad": 0},
+            {"bom_item_id": item.id, "instance_number": 2, "position_mm": [130, 20], "rotation_rad": pi / 2},
+        ],
+    }]}
+    doc = ezdxf.read(StringIO(dxf_bytes([item], nesting).decode()))
+    cuts = doc.modelspace().query('LWPOLYLINE[layer=="CUT"]')
+    assert all(cut.closed for cut in cuts)
+    assert [cut.get_points("xy") for cut in cuts] == [
+        [(10, 20), (110, 20), (110, 70), (10, 70)],
+        [(130, 20), (180, 20), (180, 120), (130, 120)],
+    ]
+    nesting["sheets"][0]["placements"].pop()
+    with pytest.raises(HTTPException, match="missing BOM instances"):
+        dxf_bytes([item], nesting)
 
 
 def test_room_collision_and_clearance_rules(db):

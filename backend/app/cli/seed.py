@@ -20,16 +20,20 @@ def seed(db):
     if not db.get(Supplier, supplier_id):
         db.add(Supplier(id=supplier_id, name="Demo supplier — illustrative data", contact={}))
         db.flush()
-    for name, thickness, price, grain in (
-        ("pal_white", 18, 29000, False), ("pal_oak", 18, 45000, True),
-        ("pal_dark_oak", 18, 49000, True), ("hdf_back", 3, 9000, False),
+    for name, label, thickness, price, grain in (
+        ("pal_white", "PAL alb", 18, 29000, False),
+        ("pal_oak", "PAL stejar", 18, 45000, True),
+        ("pal_dark_oak", "PAL stejar închis", 18, 49000, True),
+        ("hdf_back", "HDF pentru spate", 3, 9000, False),
     ):
         material_id = catalog_id(name)
-        if not db.get(Material, material_id):
+        presentation = {"label_ro": label, "image_url": f"/material-swatches/{name}.jpg"}
+        material = db.get(Material, material_id)
+        if material is None:
             db.add(Material(id=material_id, name=name, type="hdf" if thickness == 3 else "pal",
                             decor=name, thickness_mm=thickness, sheet_width_mm=2070,
                             sheet_length_mm=2800, grain_required=grain,
-                            properties={"demo": True, "density_kg_m3": 650,
+                            properties={**presentation, "demo": True, "density_kg_m3": 650,
                                         "machining_class": "demo_pal18" if thickness == 18 else "demo_hdf3",
                                         "color": {
                                 "pal_white": "#eeeae1", "pal_oak": "#b78b59",
@@ -38,6 +42,8 @@ def seed(db):
             db.add(SupplierOffer(id=catalog_id(name+":offer"), supplier_id=supplier_id,
                                  material_id=material_id, article_code=name, price_minor=price,
                                  stock_quantity=100))
+        elif material.properties.get("demo") is True:
+            material.properties = {**presentation, **material.properties}
     if not db.scalar(select(ConstructionRule)):
         db.add(ConstructionRule(furniture_type="wardrobe", version=1, active=True, rules={
             "demo": True, "min_width_mm": 300, "max_width_mm": 2000,

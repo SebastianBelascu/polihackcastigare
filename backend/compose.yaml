@@ -1,0 +1,41 @@
+name: app_furniture
+
+x-backend: &app_furniture
+  build: .
+  image: furniture-backend:local
+  env_file: .env
+
+x-addresses: &addresses
+  MCP_BASE_URL: http://api:8000
+  DESIGN_AGENT_BASE_URL: http://design:8000
+  PRICING_AGENT_BASE_URL: http://pricing:8000
+  DOCUMENTATION_AGENT_BASE_URL: http://documentation:8000
+
+x-agent: &agent
+  <<: *app_furniture
+  command: [uvicorn, app.agents.server:create_agent_app, --factory, --host, 0.0.0.0, --port, "8000"]
+
+services:
+  api:
+    <<: *app_furniture
+    environment: *addresses
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  design:
+    <<: *agent
+    environment:
+      <<: *addresses
+      AGENT_ROLE: design
+
+  pricing:
+    <<: *agent
+    environment:
+      <<: *addresses
+      AGENT_ROLE: pricing
+
+  documentation:
+    <<: *agent
+    environment:
+      <<: *addresses
+      AGENT_ROLE: documentation_execution

@@ -27,6 +27,9 @@ PROMPTS = {
     "design": """You are a professional furniture design agent. Retrieve project state, catalog
 and construction rules before any proposal. Confirm missing required dimensions and ask about
 budget if not supplied; budget may explicitly be unlimited. Never invent confirmed measurements.
+Match requested finishes to compatible catalog materials by decor, label, and thickness. If no
+match exists, ask the user to choose an available finish. For different finishes on pieces of a
+new wardrobe, use propose_furniture's component_materials with the catalog IDs for those pieces.
 Only use supported parametric wardrobe operations. Use tools for EVERY geometric mutation and
 read validation findings. Never claim an invalid candidate is valid. Selected component IDs come
 from the application; clarify missing selection. Major dependent changes need confirmation.
@@ -98,7 +101,7 @@ async def execute_openai(agent: str, task: dict) -> dict:
     client = AsyncOpenAI(api_key=cfg.openai_api_key, max_retries=0, timeout=90)
     try:
         async with httpx.AsyncClient(headers=headers, timeout=90) as http, \
-                streamable_http_client(cfg.agent_base_url + "/mcp/", http_client=http) as streams:
+                streamable_http_client(cfg.mcp_base_url.rstrip("/") + "/mcp/", http_client=http) as streams:
             async with ClientSession(streams[0], streams[1]) as session:
                 await session.initialize()
                 available = await session.list_tools()
@@ -184,17 +187,15 @@ class FurnitureExecutor(AgentExecutor):
         raise NotImplementedError("Cancellation is not supported by this synchronous executor")
 
 
-def mount_agents(app):
-    for agent in PROMPTS:
-        url = settings().agent_base_url + f"/internal/agents/{agent}"
-        card = AgentCard(
-            name=agent, description=PROMPTS[agent].split(".")[0], url=url,
-            version="1.0.0", capabilities=AgentCapabilities(streaming=False),
-            default_input_modes=["text/plain"], default_output_modes=["application/json"],
-            skills=[AgentSkill(id=agent, name=agent, description=PROMPTS[agent], tags=["furniture"])],
-        )
-        handler = DefaultRequestHandler(FurnitureExecutor(agent), PersistentTaskStore())
-        A2AFastAPIApplication(card, handler).add_routes_to_app(
-            app, agent_card_url=f"/internal/agents/{agent}/.well-known/agent-card.json",
-            rpc_url=f"/internal/agents/{agent}",
-            extended_agent_card_url=f"/internal/agents/{agent}/authenticatedExtendedCard")
+def mount_agent(app, agent: str) -> None:
+    path = f"/internal/agents/{agent}"
+    card = AgentCard(
+        name=agent, description=PROMPTS[agent].split(".")[0], url=settings().agent_rpc_url(agent),
+        version="1.0.0", capabilities=AgentCapabilities(streaming=False),
+        default_input_modes=["text/plain"], default_output_modes=["application/json"],
+        skills=[AgentSkill(id=agent, name=agent, description=PROMPTS[agent], tags=["furniture"])],
+    )
+    handler = DefaultRequestHandler(FurnitureExecutor(agent), PersistentTaskStore())
+    A2AFastAPIApplication(card, handler).add_routes_to_app(
+        app, agent_card_url=path + "/.well-known/agent-card.json", rpc_url=path,
+        extended_agent_card_url=path + "/authenticatedExtendedCard")

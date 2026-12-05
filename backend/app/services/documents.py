@@ -3,7 +3,9 @@
 import csv
 import hashlib
 import json
+from collections import defaultdict
 from io import BytesIO, StringIO
+from math import isclose, pi
 from xml.sax.saxutils import escape
 
 import ezdxf
@@ -34,23 +36,72 @@ def csv_bytes(items: list) -> bytes:
     return buffer.getvalue().encode("utf-8-sig")
 
 
-def dxf_bytes(items: list) -> bytes:
+def dxf_bytes(items: list[BOMItem], nesting: dict) -> bytes:
     document = ezdxf.new("R2010")
     document.units = 4  # DXF units: millimeters.
     space = document.modelspace()
-    offset = 0
-    for item in items:
-        w, h = item.geometry["width_mm"], item.geometry["height_mm"]
-        layer = "P_" + item.component_ref.replace("-", "")
-        document.layers.new(layer)
-        space.add_lwpolyline([(offset, 0), (offset+w, 0), (offset+w, h), (offset, h)],
+    document.layers.new("SHEETS", dxfattribs={"color": 8})
+    document.layers.new("CUT", dxfattribs={"color": 7})
+    document.layers.new("LABELS", dxfattribs={"color": 3})
+    items_by_id = {item.id: item for item in items}
+    remaining = {(item.id, instance) for item in items for instance in range(1, item.quantity + 1)}
+
+    def rectangle(x, y, width, height, layer):
+        space.add_lwpolyline([(x, y), (x + width, y), (x + width, y + height), (x, y + height)],
                              close=True, dxfattribs={"layer": layer})
-        space.add_text(f"{item.component_ref} t={item.geometry['thickness_mm']} mm",
-                       dxfattribs={"height": 12, "layer": layer}).dxf.insert = (offset, -20)
-        offset += w + 100
+
+    offset = 0.0
+    for sheet_index, sheet in enumerate(nesting["sheets"], start=1):
+        sheet_width, sheet_height = sheet["width_mm"], sheet["length_mm"]
+        rectangle(offset, 0, sheet_width, sheet_height, "SHEETS")
+        space.add_text(f"Sheet {sheet_index} / {sheet['id']} / material {sheet['material_id']}",
+                       dxfattribs={"height": 12, "layer": "LABELS"}).dxf.insert = (offset, -20)
+        for placement in sheet["placements"]:
+            key = placement["bom_item_id"], placement["instance_number"]
+            if key not in remaining:
+                raise HTTPException(409, "Nesting contains an unexpected or duplicate BOM instance")
+            remaining.remove(key)
+            item = items_by_id[key[0]]
+            if item.material_id != sheet["material_id"]:
+                raise HTTPException(409, "Nesting places a panel on the wrong material")
+            w, h = item.geometry["width_mm"], item.geometry["height_mm"]
+            rotation = placement["rotation_rad"]
+            if isclose(rotation, pi / 2, abs_tol=1e-8):
+                w, h = h, w
+            elif not isclose(rotation, 0, abs_tol=1e-8):
+                raise HTTPException(409, "DXF export supports only 0 and 90 degree nesting rotations")
+            x, y = placement["position_mm"]
+            rectangle(offset + x, y, w, h, "CUT")
+            space.add_text(f"{item.component_ref} #{key[1]} t={item.geometry['thickness_mm']} mm",
+                           dxfattribs={"height": 12, "layer": "LABELS"}).dxf.insert = (offset + x, y + 2)
+        offset += sheet_width + 100
+    if remaining:
+        raise HTTPException(409, "Nesting is missing BOM instances")
+
     output = StringIO()
     document.write(output)
     return output.getvalue().encode("utf-8")
+
+
+def saved_nesting(db, job_id: str, bom_id: str) -> dict:
+    job = db.get(NestingJob, job_id)
+    if not job or job.bom_id != bom_id or job.status != "complete":
+        raise HTTPException(409, "A completed nesting plan is required for this BOM")
+    sheets = db.scalars(select(NestingSheet).where(NestingSheet.nesting_job_id == job_id)
+                        .order_by(NestingSheet.material_id, NestingSheet.id)).all()
+    placements_by_sheet = defaultdict(list)
+    placements = db.scalars(select(NestingPlacement).join(NestingSheet).where(
+        NestingSheet.nesting_job_id == job_id).order_by(NestingPlacement.bom_item_id,
+                                                      NestingPlacement.instance_number))
+    for placement in placements:
+        placements_by_sheet[placement.sheet_id].append({
+            "bom_item_id": placement.bom_item_id, "instance_number": placement.instance_number,
+            "position_mm": placement.position_mm, "rotation_rad": float(placement.rotation_rad),
+        })
+    return {"job_id": job.id, "parameters": job.parameters,
+            "sheets": [{"id": sheet.id, "material_id": sheet.material_id,
+                        "width_mm": float(sheet.width_mm), "length_mm": float(sheet.length_mm),
+                        "placements": placements_by_sheet[sheet.id]} for sheet in sheets]}
 
 
 def pdf_bytes(title: str, paragraphs: list[str], rows: list[list] | None = None) -> bytes:
@@ -140,26 +191,16 @@ async def generate_package(db, actor, order_id: str, assessment: dict) -> Docume
                   "explanation": assessment["explanation"], "production_authorized": False})
     db.add(package)
     db.flush()
+    nesting = saved_nesting(db, package.nesting_job_id, package.bom_id)
     outputs = [
         ("bom", "text/csv", csv_bytes(ctx["items"])),
         ("cut_list", "text/csv", csv_bytes(ctx["items"])),
-        ("dxf", "application/dxf", dxf_bytes(ctx["items"])),
+        ("dxf", "application/dxf", dxf_bytes(ctx["items"], nesting)),
         ("report", "application/pdf", pdf_bytes("Preliminary manufacturing report", [
             f"Version: {ctx['version'].id}", assessment["explanation"],
             "Not an executable CNC program; technical review required.",
             *[f"BLOCKER: {b}" for b in blockers], *assessment["operation_plan"]])),
     ]
-    sheets = db.scalars(select(NestingSheet).where(NestingSheet.nesting_job_id == package.nesting_job_id)).all()
-    nesting = {"job_id": package.nesting_job_id,
-               "parameters": db.get(NestingJob, package.nesting_job_id).parameters,
-               "sheets": [{"id": s.id, "material_id": s.material_id,
-                           "width_mm": float(s.width_mm), "length_mm": float(s.length_mm),
-                           "placements": [{"bom_item_id": p.bom_item_id,
-                                           "instance_number": p.instance_number,
-                                           "position_mm": p.position_mm,
-                                           "rotation_rad": float(p.rotation_rad)}
-                                          for p in db.scalars(select(NestingPlacement).where(
-                                              NestingPlacement.sheet_id == s.id))]} for s in sheets]}
     outputs.append(("nesting", "application/json", json.dumps(nesting).encode()))
     for kind, mime, content in outputs:
         asset = await store_asset(db, ctx["version"].project_id, ctx["version"].id,

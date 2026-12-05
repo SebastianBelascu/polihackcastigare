@@ -1,6 +1,7 @@
 """Transactional project mutations with candidate validation and optimistic version checks."""
 
 from copy import deepcopy
+from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import select, update
@@ -19,10 +20,21 @@ from app.core.security import Actor, project_access
 
 def materials_map(db: Session) -> dict:
     return {m.id: {"id": m.id, "name": m.name, "thickness_mm": float(m.thickness_mm),
+                   "type": m.type, "decor": m.decor,
                    "sheet_width_mm": float(m.sheet_width_mm),
                    "sheet_length_mm": float(m.sheet_length_mm),
                    "grain_required": m.grain_required, "properties": m.properties}
             for m in db.scalars(select(Material))}
+
+
+def material_images(db: Session, snapshot: dict) -> dict[str, str]:
+    material_ids = {component["material_id"] for item in snapshot.get("furniture", [])
+                    for component in item["components"]}
+    if not material_ids:
+        return {}
+    rows = db.execute(select(Material.id, Material.properties).where(Material.id.in_(material_ids)))
+    return {material_id: url for material_id, props in rows
+            if isinstance(url := props.get("image_url"), str) and url}
 
 
 def construction_rules(db: Session) -> dict:
@@ -128,13 +140,20 @@ def commit(db: Session, actor: Actor, candidate_id: str, description: str,
     return version
 
 
-def propose_add(db, actor, project_id, version_id, parameters, position, key):
+def propose_add(db, actor, project_id, version_id, parameters, position, key, *,
+                component_materials: dict[str, UUID] | None = None):
     snapshot = Snapshot.model_validate(exact_version(db, project_id, version_id).snapshot)
     # Deterministic ID makes replays produce the same physical furniture identifiers.
     from uuid import NAMESPACE_URL, uuid5
     furniture_id = str(uuid5(NAMESPACE_URL, f"{project_id}:{key}"))
-    snapshot.furniture.append(wardrobe(WardrobeParameters.model_validate(parameters),
-                                       furniture_id, position))
+    furniture = wardrobe(WardrobeParameters.model_validate(parameters), furniture_id, position)
+    if component_materials:
+        components = {component.name: component for component in furniture.components}
+        if unknown := component_materials.keys() - components.keys():
+            raise HTTPException(422, f"Unknown component names: {', '.join(sorted(unknown))}")
+        for name, material_id in component_materials.items():
+            components[name].material_id = material_id
+    snapshot.furniture.append(furniture)
     return candidate(db, actor, project_id, version_id, snapshot, key)
 
 
@@ -152,7 +171,6 @@ def propose_edit(db, actor, project_id, version_id, component_ids, changes, key)
                 WardrobeParameters.model_validate(changes["furniture_parameters"]),
                 str(furniture.id), furniture.position_mm, furniture)
         elif changes.get("material_id"):
-            from uuid import UUID
             for component in matching:
                 component.material_id = UUID(changes["material_id"])
         else:
@@ -174,6 +192,7 @@ def public_snapshot(db: Session, actor: Actor, project_id: str) -> dict:
     return {"project_id": project.id, "name": project.name, "version_id": version.id,
             "version_number": version.version_number, "status": project.status,
             **version.snapshot,
+            "material_images": material_images(db, version.snapshot),
             "validation": {"status": validation.status, "issues": validation.issues}
             if validation else {"status": "pending", "issues": []},
             "estimate": {"id": estimate.id, "status": estimate.status,

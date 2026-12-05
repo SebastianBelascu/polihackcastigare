@@ -45,7 +45,9 @@ class ControlledOpenAI:
                           "back_material_id": catalog_id("hdf_back")}
                 message = ChatCompletionMessage(role="assistant", tool_calls=[{
                     "id": uid(), "type": "function", "function": {"name": "propose_furniture",
-                    "arguments": json.dumps({"parameters": params})}}])
+                    "arguments": json.dumps({"parameters": params, "component_materials": {
+                        "left": catalog_id("pal_oak"), "right": catalog_id("pal_oak"),
+                    }})}}])
             else:
                 # MCP result wraps dictionary tool outputs in structuredContent.
                 tool = json.loads(kwargs["messages"][-1]["content"])
@@ -90,19 +92,16 @@ def sse_events(response):
 @pytest.mark.asyncio
 async def test_real_agent_transports_and_human_resume(session_factory, actor, monkeypatch):
     from app.agents import executors as agent_module
+    from app.agents.server import create_agent_app
     from app.api import routes as api_module
     from app.services import documents as document_module
     from app.main import create_app
     from app.protocols.mcp import mcp
     from app.workflows.graph import build_graph
 
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
     cfg = settings()
     monkeypatch.setattr(cfg, "service_token", "test-service-secret-" + "x"*40)
     monkeypatch.setattr(cfg, "openai_api_key", "test-provider-substitute")
-    monkeypatch.setattr(cfg, "agent_base_url", f"http://127.0.0.1:{port}")
     monkeypatch.setattr(agent_module, "AsyncOpenAI", ControlledOpenAI)
     stored = {}
 
@@ -141,19 +140,50 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
                 yield
 
     app.router.lifespan_context = lifespan
-    server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="on"))
-    task = asyncio.create_task(server.serve(sockets=[sock]))
+    roles = {
+        "api": "mcp_base_url",
+        "design": "design_agent_base_url",
+        "pricing": "pricing_agent_base_url",
+        "documentation_execution": "documentation_agent_base_url",
+    }
+    servers, tasks, base_urls, sockets = {}, {}, {}, []
     try:
+        for role, setting in roles.items():
+            sock = socket.socket()
+            sockets.append(sock)
+            sock.bind(("127.0.0.1", 0))
+            base_url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            base_urls[role] = base_url
+            monkeypatch.setattr(cfg, setting, base_url)
+            monkeypatch.setattr(cfg, "agent_role", role)
+            service = app if role == "api" else create_agent_app()
+            server = uvicorn.Server(uvicorn.Config(service, log_level="error", lifespan="on"))
+            servers[role] = server
+            tasks[role] = asyncio.create_task(server.serve(sockets=[sock]))
         for _ in range(100):
-            if server.started:
+            if all(server.started for server in servers.values()):
                 break
-            if task.done():
-                await task
+            for task in tasks.values():
+                if task.done():
+                    await task
             await asyncio.sleep(.02)
-        assert server.started
-        async with httpx.AsyncClient(base_url=cfg.agent_base_url, timeout=60) as client:
-            # Service endpoints are not callable by unauthenticated browsers.
-            assert (await client.get("/internal/agents/design/.well-known/agent-card.json")).status_code == 401
+        assert all(server.started for server in servers.values())
+        async with httpx.AsyncClient(base_url=base_urls["api"], timeout=60) as client:
+            assert (await client.get("/mcp/")).status_code == 401
+            assert (await client.get("/internal/agents/design/.well-known/agent-card.json")).status_code == 404
+            headers = {"Authorization": f"Bearer {cfg.service_token}"}
+            rejected_host = await client.get("/mcp/", headers={**headers, "Host": "unexpected.test"})
+            assert rejected_host.status_code == 421
+            for role in roles.keys() - {"api"}:
+                base_url = base_urls[role]
+                assert (await client.get(f"{base_url}/health")).json()["agent"] == role
+                card_url = cfg.agent_rpc_url(role) + "/.well-known/agent-card.json"
+                assert (await client.get(card_url)).status_code == 401
+                card = (await client.get(card_url, headers=headers)).json()
+                assert card["name"] == role and card["url"] == cfg.agent_rpc_url(role)
+                for other in roles.keys() - {"api", role}:
+                    other_path = f"/internal/agents/{other}/.well-known/agent-card.json"
+                    assert (await client.get(base_url + other_path, headers=headers)).status_code == 404
             response = await client.post("/projects", json={"name": "Integration"})
             assert response.status_code == 201, response.text
             project = response.json()
@@ -173,6 +203,17 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
             assert snapshot["furniture"] == []  # No mutation before explicit approval.
             assert any(e.get("name") == "a2ui" for e in events)
             interaction = snapshot["pending_interaction"]
+            preview = await client.get(f"/projects/{project['project_id']}/candidates/{interaction['candidate_id']}")
+            assert preview.status_code == 200, preview.text
+            proposed = preview.json()
+            components = {item["name"]: item for item in proposed["snapshot"]["furniture"][0]["components"]}
+            swatches = proposed["material_images"]
+            assert swatches[components["door_1"]["material_id"]] == "/material-swatches/pal_white.jpg"
+            assert swatches[components["left"]["material_id"]] == "/material-swatches/pal_oak.jpg"
+            assert swatches[components["back"]["material_id"]] == "/material-swatches/hdf_back.jpg"
+            for url in swatches.values():
+                photo = await client.get(url)
+                assert photo.status_code == 200 and photo.headers["content-type"] == "image/jpeg"
             run_input["runId"] = uid()
             run_input["resume"] = [{"interruptId": interaction["id"], "status": "resolved",
                                      "payload": {"approved": False}}]
@@ -196,6 +237,7 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
             assert not [e for e in events if e["type"] == "RUN_ERROR"], events
             snapshot = [e["snapshot"] for e in events if e["type"] == "STATE_SNAPSHOT"][-1]
             assert len(snapshot["furniture"]) == 1 and snapshot["version_number"] == 2
+            assert snapshot["material_images"] == swatches
             # Pricing workflow invokes a distinct agent through A2A and MCP.
             run_input.pop("resume")
             run_input["runId"] = uid()
@@ -233,14 +275,36 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
             package_id = packages[0]["id"]
             review = await client.post(f"/documentation/{package_id}/review", json={"decision": "approved"})
             assert review.status_code == 422  # Missing manufacturing specs cannot be approved away.
+
+            servers["design"].should_exit = True
+            await tasks["design"]
+            run_input["runId"] = uid()
+            run_input["forwardedProps"].update(action="design", order_id=None)
+            unavailable = await client.post("/agent", json=run_input)
+            assert [e["code"] for e in sse_events(unavailable) if e["type"] == "RUN_ERROR"] == ["workflow_failed"]
+            for role in roles.keys() - {"design"}:
+                assert (await client.get(base_urls[role] + "/health")).status_code == 200
         with session_factory() as db:
             runs = db.scalars(select(AgentRun)).all()
-            assert len(runs) == 4 and all(r.status == "completed" for r in runs)
-            assert all(r.a2a_task_id for r in runs)
+            assert sorted(r.status for r in runs) == ["completed"] * 4 + ["failed"]
+            assert all(r.a2a_task_id for r in runs if r.status == "completed")
             assert len(db.scalars(select(ProjectVersion)).all()) == 2
             assert db.scalars(select(AgentEvent).where(AgentEvent.protocol == "MCP")).all()
             assert all(log.status == "settled" for log in db.scalars(select(AIUsageLog)))
     finally:
-        server.should_exit = True
-        await task
-        sock.close()
+        for server in servers.values():
+            server.should_exit = True
+        try:
+            await asyncio.gather(*tasks.values())
+        finally:
+            for sock in sockets:
+                sock.close()
+
+
+@pytest.mark.parametrize("role", ["", "unknown"])
+def test_agent_server_requires_a_known_role(role, monkeypatch):
+    from app.agents.server import create_agent_app
+
+    monkeypatch.setattr(settings(), "agent_role", role)
+    with pytest.raises(ValueError, match="AGENT_ROLE"):
+        create_agent_app()

@@ -4,10 +4,13 @@ from contextlib import contextmanager
 from datetime import timedelta
 import hashlib
 import json
+from urllib.parse import urlsplit
+from uuid import UUID
 
 import jwt
 from fastapi import HTTPException
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import select
 
 from app.core.config import settings
@@ -21,7 +24,12 @@ from app.domain.schemas import Requirements, Snapshot
 from app.core.security import actor_from_db, project_access
 
 mcp = FastMCP("Furniture domain tools", stateless_http=True, json_response=True,
-              streamable_http_path="/")
+              streamable_http_path="/", transport_security=TransportSecuritySettings(
+                  enable_dns_rebinding_protection=True,
+                  allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*",
+                                 urlsplit(settings().mcp_base_url).netloc],
+                  allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+              ))
 
 TOOL_RIGHTS = {
     "design": {"get_project_state", "get_catalog", "get_construction_rules",
@@ -75,7 +83,7 @@ def get_project_state(execution_token: str) -> dict:
 
 @mcp.tool()
 def get_catalog(execution_token: str) -> dict:
-    """List configured materials, including compatible thickness and decor."""
+    """List configured materials with thickness, decor, and available swatch URLs."""
     with tool_context(execution_token, "get_catalog") as (db, _, grant):
         return materials_map(db)
 
@@ -89,12 +97,21 @@ def get_construction_rules(execution_token: str) -> dict:
 
 @mcp.tool()
 def propose_furniture(execution_token: str, parameters: dict,
-                      position_mm: list[float] | None = None) -> dict:
-    """Create and validate a wardrobe candidate; does not commit the design."""
+                      position_mm: list[float] | None = None,
+                      component_materials: dict[str, UUID] | None = None) -> dict:
+    """Create a wardrobe candidate. Map component names to catalog material IDs to override their finish.
+
+    Names are left, right, bottom, top, back, shelf_1 and up, or door_1 and up.
+    """
+    payload = {"parameters": parameters, "position": position_mm}
+    if component_materials:
+        payload["component_materials"] = {
+            name: str(material_id) for name, material_id in component_materials.items()
+        }
     with tool_context(execution_token, "propose_furniture") as (db, actor, grant):
         record = propose_add(db, actor, grant["project_id"], grant["version_id"], parameters,
-                             position_mm or [0, 0, 0], operation_key(grant, "create", {
-                                 "parameters": parameters, "position": position_mm}))
+                             position_mm or [0, 0, 0], operation_key(grant, "create", payload),
+                             component_materials=component_materials)
         return {"candidate_id": record.id, "status": record.status}
 
 

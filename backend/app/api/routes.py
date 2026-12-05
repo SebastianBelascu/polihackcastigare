@@ -32,7 +32,7 @@ from app.database.models import (
     Quote, DesignCandidate,
 )
 from app.services.projects import (
-    candidate, commit, create_project, exact_version, materials_map,
+    candidate, commit, create_project, exact_version, material_images, materials_map,
     propose_add, propose_edit, public_snapshot,
 )
 from app.domain.schemas import (
@@ -99,7 +99,8 @@ def apply_candidate(db, actor, record, description):
 def add_furniture(project_id: UUID, body: AddFurniture, actor: Actor = AUTH, db: Session = DB):
     project_access(db, actor, str(project_id))
     record = propose_add(db, actor, str(project_id), str(body.expected_version_id),
-                         body.parameters.model_dump(mode="json"), body.position_mm, body.idempotency_key)
+                         body.parameters.model_dump(mode="json"), body.position_mm, body.idempotency_key,
+                         component_materials=body.component_materials)
     return apply_candidate(db, actor, record, "Furniture added")
 
 
@@ -357,7 +358,8 @@ def preview_candidate(project_id: UUID, candidate_id: UUID, actor: Actor = AUTH,
     if not record or record.project_id != str(project_id):
         raise HTTPException(404, "Candidate not found")
     return {"candidate_id": record.id, "base_version_id": record.base_version_id,
-            "snapshot": record.proposed_snapshot, "status": record.status}
+            "snapshot": record.proposed_snapshot, "status": record.status,
+            "material_images": material_images(db, record.proposed_snapshot)}
 
 
 @router.get("/runs/{run_id}")

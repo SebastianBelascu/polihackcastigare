@@ -10,7 +10,7 @@ Acest folder conține execuția OpenAI și adaptarea server-side A2A în `execut
 
 ## Flux de execuție
 
-1. `mount_agents` expune Agent Card și endpoint A2A pentru fiecare rol.
+1. `server:create_agent_app` citește `AGENT_ROLE` și montează Agent Card și endpointul A2A pentru acel rol. Fiecare agent rulează în propriul proces.
 2. `FurnitureExecutor` creează actualizările de lifecycle ale taskului și citește cererea autorizată.
 3. `execute_openai` verifică grantul și execuția persistentă, apoi deschide clientul MCP HTTP.
 4. Sunt oferite modelului numai tools permise rolului. Tokenul de execuție este injectat server-side, nu oferit modelului.

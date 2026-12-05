@@ -63,25 +63,35 @@ Completează `.env`:
 | `SUPABASE_STORAGE_BUCKET` | Bucket privat creat în Supabase |
 | `OPENAI_API_KEY` | Acces provider AI |
 | `SERVICE_TOKEN` | Secret aleator de minimum 32 caractere pentru transport intern și execution grants |
-| `AGENT_BASE_URL` | Adresa la care serverul se poate apela pe sine, implicit `http://127.0.0.1:8000` |
+| `MCP_BASE_URL` | Adresa API-ului la care agenții apelează MCP, implicit `http://127.0.0.1:8000`. `AGENT_BASE_URL` este acceptat ca rezervă pentru configurările existente. |
+| `DESIGN_AGENT_BASE_URL`, `PRICING_AGENT_BASE_URL`, `DOCUMENTATION_AGENT_BASE_URL` | Adresele A2A, implicit `http://127.0.0.1:8001`, `http://127.0.0.1:8002` și `http://127.0.0.1:8003` |
+| `AGENT_ROLE` | Rolul procesului de agent. Valori permise `design`, `pricing` și `documentation_execution` |
 | `DESIGN_MODEL`, `PRICING_MODEL`, `DOCUMENTATION_MODEL` | Modelele OpenAI pe agent |
 | `CORS_ORIGINS` | Listă JSON cu originile frontendului |
 | `DEFAULT_QUOTA_TOKENS`, `MAX_OUTPUT_TOKENS`, `MAX_AGENT_STEPS` | Limite de consum și execuție |
 
 Folosește conexiune PostgreSQL directă sau pooler în session mode, cu TLS potrivit infrastructurii. Checkpointerul nu se configurează prin transaction-mode pooling. Contul DB al backendului trebuie să poată executa operațiile autorizate server-side peste tabelele cu RLS.
 
-Inițializare și pornire:
+Inițializare, din `backend/`:
 
 ```bash
 alembic upgrade head
 python -m app.cli.setup_checkpoints
 python -m app.cli.seed
-uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 `seed` creează idempotent roluri, materiale, furnizor, limite constructive și politici **demo**. Aceste tarife și limite nu reprezintă un catalog industrial verificat. Cota fiscală demo este explicit 0; configurează politica firmei înainte de utilizare comercială.
 
-OpenAPI: `http://127.0.0.1:8000/docs`. Liveness: `GET /health`.
+Pentru pornire locală, rulează fiecare linie într-un terminal PowerShell separat, din `backend/`:
+
+```powershell
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+$env:AGENT_ROLE = 'design'; uv run uvicorn app.agents.server:create_agent_app --factory --host 127.0.0.1 --port 8001
+$env:AGENT_ROLE = 'pricing'; uv run uvicorn app.agents.server:create_agent_app --factory --host 127.0.0.1 --port 8002
+$env:AGENT_ROLE = 'documentation_execution'; uv run uvicorn app.agents.server:create_agent_app --factory --host 127.0.0.1 --port 8003
+```
+
+API-ul expune OpenAPI la `http://127.0.0.1:8000/docs`. Cele patru servicii au câte un endpoint `GET /health`.
 
 ## Autentificare și administrare
 
@@ -109,9 +119,11 @@ RLS este activat pentru tabelele proprii, fără politici de scriere directă di
 4. `GET /projects/{id}` pentru snapshotul public.
 5. Selecția din canvas trimite ID-uri de componente din snapshot, nu UUID-uri Three.js.
 
+Pentru pozele de finisaj, proiectul și previzualizarea propunerii expun `material_images`, un obiect cu URL-uri indexate după `component.material_id`. URL-urile `/material-swatches/...` se rezolvă la adresa backendului. Catalogul `GET /materials` expune sursa în `properties.image_url`. Comanda `python -m app.cli.seed` completează și materialele demo deja existente, păstrând URL-urile configurate anterior.
+
 Editări deterministe disponibile:
 
-- `POST /projects/{id}/furniture`.
+- `POST /projects/{id}/furniture` poate primi `component_materials` pentru finisaje diferite la creare, de exemplu `{"door_1": "ID_MATERIAL"}`.
 - `PATCH /projects/{id}/components/{component_id}`.
 - `PATCH /projects/{id}/requirements`.
 - `POST /projects/{id}/room/confirm`.
@@ -189,7 +201,7 @@ Nu se trimite un mesaj natural „aprob” ca substitut al evenimentului explici
 - `GET /assets/{id}/download` întoarce URL semnat pe 300 secunde, după verificarea drepturilor.
 - `POST /documentation/{id}/review` și `/release` verifică pachetul exact, blocajele și aprobările.
 
-Exporturile reale sunt BOM CSV, cut list CSV, DXF cu contururi și ID-uri, nesting JSON și raport PDF preliminar. Nu sunt generate programe CNC, găuri sau toleranțe inventate.
+Exporturile includ BOM CSV, cut list CSV, nesting JSON, DXF și raport PDF preliminar. DXF-ul folosește pozițiile și rotațiile din nestingul comenzii și are straturi separate pentru plăci (`SHEETS`), contururile pieselor (`CUT`) și etichete (`LABELS`). Exportul rămâne un desen preliminar pentru verificare tehnică.
 
 Prețurile folosesc plăci întregi și nesting euristic. Catalogul demo folosește alocații per panou pentru accesorii/canturi/ambalare, declarate în snapshotul public prin `pricing_basis`. Nu reprezintă o cuantificare completă a feroneriei industriale. Snapshotul expune și diferența față de buget; recomandările comerciale provin din agent.
 
@@ -253,9 +265,17 @@ Testul concurent creează și șterge o schemă proprie. Testul de protocoale fo
 
 ## Docker
 
+Pe Windows, după ce ai completat `backend/.env`, deschide `Start-App-Furniture.cmd` prin dublu-click. Launcherul pornește Docker Desktop dacă este necesar, aplică migrările, pregătește tabelele LangGraph și catalogul demo, apoi pornește API-ul și cei trei agenți.
+
+Din `backend/`, după ce ai configurat `.env` cu o bază PostgreSQL accesibilă din containere:
+
 ```bash
-docker build -t furniture-backend .
-docker run --env-file .env -p 8000:8000 furniture-backend
+docker compose build
+docker compose run --rm --no-deps api alembic upgrade head
+docker compose run --rm --no-deps api python -m app.cli.setup_checkpoints
+docker compose run --rm --no-deps api python -m app.cli.seed
+docker compose up -d --wait
+docker compose ps
 ```
 
-Migrările, inițializarea checkpointurilor și seed-ul se execută explicit înainte de pornire. În container, `AGENT_BASE_URL` poate rămâne `http://127.0.0.1:8000`; conexiunile Supabase trebuie să fie accesibile din container.
+În Docker Desktop, proiectul `app_furniture` grupează containerele `api`, `design`, `pricing` și `documentation`. Doar API-ul este publicat pe laptop la `127.0.0.1:8000`. Poți reporni un singur rol cu `docker compose restart design`, `pricing` sau `documentation`. Pentru PostgreSQL instalat pe laptop, folosește `host.docker.internal` în URL-urile bazei din `.env` când pornești prin Docker Desktop.

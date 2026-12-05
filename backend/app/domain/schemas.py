@@ -89,6 +89,7 @@ class Mutation(Contract):
 class AddFurniture(Mutation):
     parameters: WardrobeParameters
     position_mm: Vector = (0, 0, 0)
+    component_materials: dict[str, UUID] = Field(default_factory=dict)
 
 
 class ComponentEdit(Mutation):

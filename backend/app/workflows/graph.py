@@ -81,7 +81,7 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
     try:
         async with httpx.AsyncClient(timeout=180, headers={
             "Authorization": f"Bearer {settings().service_token}"}) as http:
-            url = settings().agent_base_url+f"/internal/agents/{agent}"
+            url = settings().agent_rpc_url(agent)
             card_response = await http.get(url + "/.well-known/agent-card.json")
             card_response.raise_for_status()
             card = AgentCard.model_validate(card_response.json())

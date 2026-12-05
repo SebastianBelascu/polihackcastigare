@@ -1,17 +1,18 @@
-"""FastAPI composition root: PostgreSQL checkpoints, agent endpoints and private MCP transport."""
+"""FastAPI composition root for the public API, LangGraph and private MCP transport."""
 
-import hmac
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from sqlalchemy.exc import IntegrityError
 
-from app.agents.executors import mount_agents
 from app.api.routes import router
 from app.core.config import settings
+from app.core.internal_auth import protect_internal_routes
 from app.protocols.mcp import mcp
 from app.workflows.graph import build_graph
 from app.api.administration import router as administration_router
@@ -35,14 +36,7 @@ def create_app() -> FastAPI:
                        allow_credentials=True, allow_methods=["GET", "POST", "PATCH"],
                        allow_headers=["Authorization", "Content-Type", "Accept"])
 
-    @app.middleware("http")
-    async def internal_auth(request: Request, call_next):
-        if request.url.path.startswith(("/internal/", "/mcp")):
-            expected = settings().service_token
-            supplied = request.headers.get("authorization", "")
-            if not expected or not hmac.compare_digest(supplied, f"Bearer {expected}"):
-                return JSONResponse({"detail": "Invalid service credentials"}, status_code=401)
-        return await call_next(request)
+    protect_internal_routes(app, "/mcp")
 
     @app.exception_handler(IntegrityError)
     async def conflict(request, exc):
@@ -53,8 +47,8 @@ def create_app() -> FastAPI:
     app.include_router(operations_router)
     app.include_router(logistics_router)
     app.include_router(alternatives_router)
-    mount_agents(app)
     app.mount("/mcp", mcp.streamable_http_app())
+    app.mount("/material-swatches", StaticFiles(directory=Path(__file__).parent / "static" / "material-swatches"))
     return app
 
 
