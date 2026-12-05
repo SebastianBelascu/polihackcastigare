@@ -13,7 +13,7 @@ export function httpBackend(base: string): Backend {
     const res = await fetch(`${base}${path}`, {
       method,
       headers: {
-        ...session.headers(),
+        ...(await session.headers()),
         ...(body && !isForm ? { 'Content-Type': 'application/json' } : {}),
         Accept: 'application/json',
       },
@@ -62,7 +62,7 @@ export function httpBackend(base: string): Backend {
     getOrderDocuments: (oid) => req('GET', `/orders/${enc(oid)}/documents`),
     download: (doc) => {
       const url = /^https?:/.test(doc.url) ? doc.url : `${base}${doc.url}`;
-      return fetch(url, { headers: session.headers() }).then((r) => {
+      return session.headers().then((headers) => fetch(url, { headers })).then((r) => {
         if (!r.ok) throw new ApiError(r.status, { code: `HTTP_${r.status}`, message: 'Documentul nu poate fi descărcat.' });
         return r.blob();
       });
@@ -86,7 +86,7 @@ export function httpAgent(url: string): AgentClient {
       try {
         res = await fetch(url, {
           method: 'POST',
-          headers: { ...session.headers(), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          headers: { ...(await session.headers()), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
           body: JSON.stringify(input),
           signal,
         });
@@ -107,28 +107,33 @@ export function httpAgent(url: string): AgentClient {
         yield { type: 'RUN_ERROR', message, code };
         return;
       }
-      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = '';
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += value.replace(/\r\n/g, '\n');
-        const frames = buffer.split('\n\n');
-        buffer = frames.pop() ?? '';
-        for (const frame of frames) {
-          const data = frame
-            .split('\n')
-            .filter((l) => l.startsWith('data:'))
-            .map((l) => l.slice(5).trimStart())
-            .join('\n');
-          if (!data) continue;
-          try {
-            yield JSON.parse(data) as AgUiEvent;
-          } catch {
-            /* cadru invalid: îl ignorăm, snapshotul autoritativ repară starea */
-          }
-        }
-      }
+      yield* readSse(res.body);
     },
   };
+}
+
+/** Citește un stream text/event-stream și dă obiectele JSON de pe liniile `data:`. */
+export async function* readSse<T = AgUiEvent>(body: NonNullable<Response['body']>): AsyncGenerator<T> {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value.replace(/\r\n/g, '\n');
+    const frames = buffer.split('\n\n');
+    buffer = frames.pop() ?? '';
+    for (const frame of frames) {
+      const data = frame
+        .split('\n')
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).trimStart())
+        .join('\n');
+      if (!data) continue;
+      try {
+        yield JSON.parse(data) as T;
+      } catch {
+        /* cadru invalid: îl ignorăm, snapshotul autoritativ repară starea */
+      }
+    }
+  }
 }

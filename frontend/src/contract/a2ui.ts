@@ -22,7 +22,8 @@ export type A2UICatalogName =
   | 'ConfirmationDialog'
   | 'QuotaNotice'
   | 'VersionHistory'
-  | 'QuoteSummary';
+  | 'QuoteSummary'
+  | 'WardrobeBrief';
 
 export interface A2UIAction {
   name: string;
@@ -119,6 +120,24 @@ export interface QuoteSummaryProps {
   quote: Quote;
 }
 // acțiuni: open_quote {}
+
+/** Datele unui dulap nou, cerute ca formular în loc de întrebări în chat. Cotele în mm. */
+export interface WardrobeBriefProps {
+  note?: string;
+  width_mm: number;
+  height_mm: number;
+  depth_mm: number;
+  doors: number;
+  shelves: number;
+  material_id: string | null;
+  back_material_id?: string | null;
+  body_options: { material_id: string; name: string; note?: string }[];
+  /** Gol: spatele nu se alege (îl pune atelierul). */
+  back_options?: { material_id: string; name: string; note?: string }[];
+  door_choices?: number[];
+  max_shelves?: number;
+}
+// acțiuni: submit_brief { width_mm, height_mm, depth_mm, doors, shelves, material_id, back_material_id } · skip {}
 
 export interface ComponentRefProps {
   component_ids: string[];

@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AccessRequest, InventoryItem, Order, OrderDocument, OrderStatus } from '../../contract/snapshot';
-import { api, newKey, usingMock } from '../../api';
+import { api, capabilities, newKey, usingMock } from '../../api';
 import { useApp, logActivity, notify } from '../../state/store';
 import { handleError } from '../../state/actions';
 import { lei } from '../../lib/model';
@@ -27,6 +27,9 @@ const DOC_LABEL: Record<OrderDocument['type'], string> = {
   report: 'Raport de producție',
   assembly: 'Plan de asamblare',
 };
+
+/** UUID-urile backendului real sunt lungi: primele 8 caractere ajung pentru identificare. */
+const shortId = (id: string) => (id.length > 12 ? id.slice(0, 8) : id);
 
 export function Workshop() {
   const materials = useApp((s) => s.materials);
@@ -70,7 +73,7 @@ export function Workshop() {
             ['stoc', 'Stoc plăci'],
             ['sistem', 'Cum lucrează sistemul'],
           ] as const
-        ).map(([id, label]) => (
+        ).filter(([id]) => id !== 'stoc' || capabilities.inventory).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'is-on' : ''} onClick={() => setTab(id)}>
             {label}
           </button>
@@ -88,7 +91,7 @@ export function Workshop() {
               const blocking = o.documentation.blockers.filter((b) => b.severity === 'blocking').length;
               return (
                 <button key={o.id} type="button" className="order-row" onClick={() => setOpenId(o.id)}>
-                  <span className="order-row__id">{o.id}</span>
+                  <span className="order-row__id">{shortId(o.id)}</span>
                   <span className="order-row__main">
                     <b>{o.title}</b>
                     <span className="muted">
@@ -192,6 +195,38 @@ export function Workshop() {
   );
 }
 
+// ---------- avansul, înregistrat de atelier (doar backendul real) ----------
+
+function RecordPayment({ order: o, working, act }: { order: Order; working: boolean; act: (label: string, fn: () => Promise<Order>, ok?: string) => Promise<void> }) {
+  const [ref, setRef] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const ready = ref.trim().length >= 4 && !!file;
+  return (
+    <div className="card">
+      <h3>Avansul</h3>
+      <p className="small muted">
+        {o.payment.deposit_minor ? `De primit: ${lei(o.payment.deposit_minor)}. ` : ''}Înregistrează plata după ce apare în extras. Aplicația nu încasează bani; doar notează dovada.
+      </p>
+      <label className="field">
+        <span>Referința din extras</span>
+        <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="ex. OP 1234" />
+      </label>
+      <label className="field">
+        <span>Dovada (PDF sau poză)</span>
+        <input type="file" accept="application/pdf,image/png,image/jpeg" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+      </label>
+      <button
+        type="button"
+        className="btn btn-primary"
+        disabled={!ready || working}
+        onClick={() => file && void act('POST /accounting/payments', () => api.recordPayment!(o.id, { bank_reference: ref.trim(), evidence: file }), 'Avansul a fost înregistrat.')}
+      >
+        Înregistrează avansul
+      </button>
+    </div>
+  );
+}
+
 // ---------- detaliul comenzii ----------
 
 function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBack: () => void; onChange: (o: Order) => void; name: (id: string) => string }) {
@@ -212,15 +247,16 @@ function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBac
   const shortage = o.materials.some((m) => m.missing > 0);
   const docsReady = o.documentation.status === 'preliminary' || o.documentation.status === 'approved';
   const canApprove = o.status === 'technical_review' && docsReady;
-  const canRelease = o.status === 'approved' && !shortage && !o.production_authorized;
-  const releaseWhy = o.status !== 'approved' ? 'Întâi aprobarea tehnică.' : shortage ? 'Lipsesc plăci din stoc.' : '';
+  const canRelease = o.status === 'approved' && !shortage && !o.production_authorized && o.payment.status === 'confirmed';
+  const unpaid = o.payment.status !== 'confirmed';
+  const releaseWhy = o.status !== 'approved' ? 'Întâi aprobarea tehnică.' : shortage ? 'Lipsesc plăci din stoc.' : unpaid ? 'Întâi avansul.' : '';
   const assessment = o.internal?.assessment;
 
   const checklist = useMemo(
     () => [
       { done: o.payment.status === 'confirmed', label: 'Avans primit' },
       { done: docsReady, label: 'Documentație generată' },
-      { done: !shortage, label: 'Materiale în stoc' },
+      ...(capabilities.inventory ? [{ done: !shortage, label: 'Materiale în stoc' }] : []),
       { done: ['approved', 'in_production', 'delivered'].includes(o.status), label: 'Aprobare tehnică' },
       { done: o.production_authorized, label: 'Pornită în producție' },
     ],
@@ -235,10 +271,10 @@ function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBac
         </button>
         <div>
           <h2>
-            {o.id} · {o.title}
+            {shortId(o.id)} · {o.title}
           </h2>
           <p className="muted">
-            {o.client.name}, {o.client.city} · {o.client.phone} · versiunea {o.version_id} · {lei(o.total_minor)}
+            {o.client.name}, {o.client.city} · {o.client.phone} · versiunea {shortId(o.version_id)} · {lei(o.total_minor)}
           </p>
         </div>
         <span className={`status status--${o.status}`}>{STATUS[o.status]}</span>
@@ -276,6 +312,8 @@ function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBac
             </div>
             {!canRelease && !o.production_authorized && o.status !== 'awaiting_payment' && releaseWhy && <p className="small muted">{releaseWhy}</p>}
           </div>
+
+          {api.recordPayment && o.payment.status === 'pending' && <RecordPayment order={o} working={working} act={act} />}
 
           {o.documentation.documents.length > 0 && (
             <div className="card">
@@ -491,6 +529,11 @@ function SystemInfo() {
           </tr>
         </tbody>
       </table>
+      {!usingMock && (
+        <p className="small muted">
+          Conectat la backendul real. Ce nu are încă rută acolo e ascuns: {[!capabilities.inventory && 'stocul și aprovizionarea', !capabilities.move && 'mutarea corpului', !capabilities.rotate && 'rotirea', !capabilities.demoPayment && 'plata demo', !capabilities.roomShapes && 'camera în L'].filter(Boolean).join(', ') || 'nimic'}.
+        </p>
+      )}
       <p className="small muted">LangGraph orchestrează în backend. Frontendul vorbește doar AG-UI (POST /agent), A2UI și REST; apelurile A2A și MCP le vezi în jurnalul „Ce fac agenții”.</p>
 
       {usingMock && (

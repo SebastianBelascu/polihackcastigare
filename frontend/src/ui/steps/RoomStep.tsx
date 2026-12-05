@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RoomGeometry, RoomOpening } from '../../contract/snapshot';
 import { useApp } from '../../state/store';
+import { capabilities, usingMock } from '../../api';
 import { confirmRoom, goto, refresh, removePhoto, uploadPhotos } from '../../state/actions';
 import { bounds, lOutline, rectOutline, walls } from '../../lib/room';
 import { RoomPlan } from '../parts/RoomPlan';
@@ -116,10 +117,10 @@ export function RoomStep() {
             void uploadPhotos([...e.dataTransfer.files]);
           }}
         >
-          <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void uploadPhotos([...e.target.files])} />
+          <input ref={fileRef} type="file" accept={usingMock ? "image/*" : "image/jpeg,image/png"} multiple hidden onChange={(e) => e.target.files && void uploadPhotos([...e.target.files])} />
           <div>
             <b>Poze cu camera</b>
-            <p className="small muted">3–6 poze din colțuri, cu ușa și fereastra în cadru. Estimăm cotele, tu le verifici.</p>
+            <p className="small muted">{capabilities.reconstruction ? '3–6 poze din colțuri, cu ușa și fereastra în cadru. Estimăm cotele, tu le verifici.' : 'Pozele rămân la proiect, ca atelierul să vadă camera. Cotele le scrii mai jos.'}</p>
           </div>
           <button type="button" className="btn btn-quiet btn-sm" onClick={() => fileRef.current?.click()} disabled={working}>
             Alege poze
@@ -148,14 +149,16 @@ export function RoomStep() {
 
         <fieldset className="card">
           <legend>Forma și cotele</legend>
-          <div className="seg seg--inline" role="radiogroup" aria-label="Forma camerei">
-            <button type="button" role="radio" aria-checked={draft.shape === 'rect'} className={draft.shape === 'rect' ? 'is-on' : ''} onClick={() => put({ shape: 'rect', openings: draft.openings.map((o) => ({ ...o, wall_index: o.wall_index % 4 })) })}>
-              Dreptunghi
-            </button>
-            <button type="button" role="radio" aria-checked={draft.shape === 'L'} className={draft.shape === 'L' ? 'is-on' : ''} onClick={() => put({ shape: 'L' })}>
-              În formă de L
-            </button>
-          </div>
+          {capabilities.roomShapes && (
+            <div className="seg seg--inline" role="radiogroup" aria-label="Forma camerei">
+              <button type="button" role="radio" aria-checked={draft.shape === 'rect'} className={draft.shape === 'rect' ? 'is-on' : ''} onClick={() => put({ shape: 'rect', openings: draft.openings.map((o) => ({ ...o, wall_index: o.wall_index % 4 })) })}>
+                Dreptunghi
+              </button>
+              <button type="button" role="radio" aria-checked={draft.shape === 'L'} className={draft.shape === 'L' ? 'is-on' : ''} onClick={() => put({ shape: 'L' })}>
+                În formă de L
+              </button>
+            </div>
+          )}
           <div className="grid3">
             <Num label="Lățime" value={draft.w} onChange={(w) => put({ w })} />
             <Num label="Lungime" value={draft.l} onChange={(l) => put({ l })} />
@@ -169,6 +172,7 @@ export function RoomStep() {
           )}
         </fieldset>
 
+        {capabilities.openings && (
         <fieldset className="card">
           <legend>Uși și ferestre</legend>
           {draft.openings.length === 0 && <p className="small muted">Adaugă ușa camerei, ca mobilierul să nu o blocheze.</p>}
@@ -201,6 +205,7 @@ export function RoomStep() {
             </button>
           </div>
         </fieldset>
+        )}
 
         <footer className="room__actions">
           <button type="button" className="btn btn-primary" onClick={() => void onConfirm()} disabled={saving || busy || working}>

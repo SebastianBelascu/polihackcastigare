@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../state/store';
 import { select, sendMessage } from '../../state/actions';
+import { usingMock } from '../../api';
 import { partLabel } from '../../lib/model';
 import { A2UISurfaceView } from './A2UIRenderer';
 
@@ -21,11 +22,28 @@ const STEP_LABEL: Record<string, string> = {
   request_execution_assessment: 'Agentul tehnic analizează comanda',
   generate_documents: 'Generez documentele',
   technical_review: 'Trimit la verificarea tehnică',
+  // nodurile LangGraph din backendul real
+  authorize: 'Verific accesul',
+  approve: 'Pregătesc propunerea',
+  apply: 'Salvez versiunea nouă',
+  prepare: 'Calculez piesele și plăcile',
+  pricing: 'Agentul de ofertare estimează manopera',
+  price: 'Calculez prețul',
+  documentation: 'Agentul tehnic generează documentele',
 };
 
-const SUGGEST_EMPTY = ['Vreau un dulap cu bară de haine și sertare', 'Un dulap până în tavan, alb', 'Ce materiale aveți?'];
-const SUGGEST_DESIGN = ['Fă-l mai lat cu 20 cm', 'Vreau ușile din nuc', 'Mai adaugă o poliță', 'Mai ieftin'];
-const SUGGEST_SELECTED = ['Fă asta din nuc', 'Scoate polița asta', 'Fă ușa selectată cu 100 mm mai lată'];
+// Pe backendul real dulapul are doar cote, uși, polițe și material (fără bară de haine sau sertare).
+const SUGGEST = usingMock
+  ? {
+      empty: ['Vreau un dulap cu bară de haine și sertare', 'Un dulap până în tavan, alb', 'Ce materiale aveți?'],
+      design: ['Fă-l mai lat cu 20 cm', 'Vreau ușile din nuc', 'Mai adaugă o poliță', 'Mai ieftin'],
+      selected: ['Fă asta din nuc', 'Scoate polița asta', 'Fă ușa selectată cu 100 mm mai lată'],
+    }
+  : {
+      empty: ['Un dulap alb de 100 cm, cu 2 uși și 3 polițe', 'Un dulap din stejar, 80 cm lățime, o ușă', 'Ce materiale aveți?'],
+      design: ['Vreau corpul din stejar închis', 'Mai adaugă o poliță', 'Fă-l mai îngust cu 10 cm', 'Calculează prețul'],
+      selected: ['Fă asta din stejar închis', 'Mai adaugă o poliță', 'Fă-l mai lat cu 10 cm'],
+    };
 
 export function AgentPanel({ className = '' }: { className?: string }) {
   const messages = useApp((s) => s.messages);
@@ -41,7 +59,7 @@ export function AgentPanel({ className = '' }: { className?: string }) {
     thread.current?.scrollTo({ top: thread.current.scrollHeight, behavior: 'smooth' });
   }, [messages, runStep]);
 
-  const suggestions = selection.length ? SUGGEST_SELECTED : snapshot?.furniture.length ? SUGGEST_DESIGN : SUGGEST_EMPTY;
+  const suggestions = selection.length ? SUGGEST.selected : snapshot?.furniture.length ? SUGGEST.design : SUGGEST.empty;
   const blocked = quota === 'quota_exhausted';
 
   const send = (text: string) => {

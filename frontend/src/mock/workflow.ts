@@ -7,7 +7,8 @@ import type { Budget, RoomGeometry, Vec3 } from '../contract/snapshot';
 import { config } from '../config';
 import { db, save, uid, type Candidate } from './db';
 import { aiUsage, available, commit, comparable, orderView, priceFor, publicSnapshot, recomputeEstimate, validateList } from './domain';
-import { FINISHES, RULES, materialRow } from './engine/catalog';
+import { FINISHES, MATERIALS, RULES, materialRow } from './engine/catalog';
+import { briefData } from '../lib/brief';
 import {
   addDrawer,
   addShelf,
@@ -320,9 +321,52 @@ export async function runWorkflow(input: RunAgentInput, out: Emitter) {
     }
   }
 
+  /** Formularul de dulap nou, ca în adaptorul backendului real. */
+  function showBrief(note: string) {
+    const g = p.room.geometry;
+    const roomW = g ? Math.max(...g.outline_mm.map((v) => v[0])) - Math.min(...g.outline_mm.map((v) => v[0])) : 1200;
+    const backs = MATERIALS.filter((m) => m.kind === 'back');
+    surface({
+      surfaceId: uid('sf_brief'),
+      component: 'WardrobeBrief',
+      agent: 'design',
+      title: 'Dulapul tău',
+      props: {
+        note,
+        width_mm: Math.min(1200, roomW),
+        height_mm: Math.min(2200, (g?.height_mm ?? 2600) - 100),
+        depth_mm: 600,
+        doors: 2,
+        shelves: 3,
+        material_id: FINISHES[0],
+        back_material_id: backs[0]?.id ?? null,
+        body_options: FINISHES.map((id) => ({ material_id: id, name: materialRow(id).name, note: materialRow(id).note })),
+        back_options: backs.map((m) => ({ material_id: m.id, name: m.name })),
+        door_choices: [1, 2, 3, 4],
+        max_shelves: 8,
+      },
+      actions: [
+        { name: 'submit_brief', label: 'Propune dulapul', primary: true },
+        { name: 'skip', label: 'Scriu eu' },
+      ],
+    });
+  }
+
   async function handleAction() {
     const a = fp.a2ui_action!;
     const data = a.data ?? {};
+
+    if (a.name === 'submit_brief') {
+      closeSurface(a.surfaceId);
+      // parserul simulat înțelege lățimea și materialul; restul îl alege singur (pe backendul real merge tot)
+      const b = briefData(data);
+      await handleMessage(`Vreau un dulap de ${Math.round(b.width_mm / 10)} cm${b.material_id ? ` din ${materialRow(b.material_id).name}` : ''}`);
+      return;
+    }
+    if (a.name === 'skip') {
+      closeSurface(a.surfaceId);
+      return;
+    }
 
     if (a.name === 'request_access') {
       const id = uid('req');
@@ -367,6 +411,7 @@ export async function runWorkflow(input: RunAgentInput, out: Emitter) {
             ? `Am notat: până în ${lei(budget.amount_minor)}${budget.strict ? ', limită fermă' : ', orientativ'}. ${p.furniture.length ? budgetLine() : 'Acum spune-mi ce dulap vrei.'}`
             : `Bine, fără limită de buget. ${p.furniture.length ? '' : 'Acum spune-mi ce dulap vrei.'}`,
         );
+        if (!p.furniture.length) showBrief('Alege cotele și materialul, sau descrie-mi dulapul în chat.');
         return;
       }
       case 'cancel':

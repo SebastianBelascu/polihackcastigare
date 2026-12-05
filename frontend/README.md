@@ -19,29 +19,40 @@ Fără nicio configurare, aplicația rulează cu **backendul simulat** din brows
 cp .env.example .env.local
 # în .env.local:
 VITE_API_URL=http://localhost:8000
+VITE_SUPABASE_URL=https://xxxx.supabase.co
+VITE_SUPABASE_ANON_KEY=...
 ```
 
-Atât e nevoie. `src/api/index.ts` alege implementarea:
+`src/api/index.ts` alege implementarea:
 
 | Variabilă | Efect |
 |---|---|
 | `VITE_API_URL` lipsă | backend simulat (mock) |
-| `VITE_API_URL=http://…` | REST pe `{URL}/…`, AG-UI pe `{URL}/agent` (SSE) |
-| `VITE_AGENT_PATH` | altă cale pentru AG-UI (implicit `/agent`) |
-| `VITE_API_TOKEN` | trimis ca `Authorization: Bearer …` |
+| `VITE_API_URL=http://…` | backendul echipei (FastAPI, branch `backend_dani`), prin adaptorul `src/api/dani.ts` |
+| `VITE_API_KIND=contract` | un backend care vorbește direct contractul din `src/contract` (`src/api/http.ts`) |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | login cu email și parolă (Supabase Auth) |
+| `VITE_API_TOKEN` | în loc de login: un JWT fix, pentru teste |
+| `VITE_CAP_MOVE=1`, `VITE_CAP_ROTATE=1`, … | pornesc funcțiile ascunse când backendul are ruta |
 | `VITE_MOCK=1` | forțează mock-ul chiar dacă URL-ul e setat |
 | `VITE_MOCK_SPEED=0` | mock fără întârzieri (teste) |
 
-Fiecare cerere poartă și `X-Demo-Role: client|staff`, din comutatorul Client / Atelier. Autorizarea reală rămâne a backendului; frontendul doar ascunde ce nu e permis.
+Pe backendul real:
 
-Dacă backendul folosește alte nume de câmpuri sau alte rute, se schimbă un singur loc: `src/api/http.ts` (rute) sau `src/api/a2uiAdapter.ts` (formatul A2UI). Restul aplicației vede doar interfața `Backend` din `src/api/backend.ts`.
+- **Login.** Fără sesiune apare ecranul „Intră în cont”. Tokenul Supabase pleacă la fiecare cerere ca `Authorization: Bearer …`; rolurile vin din `GET /me`. Comutatorul Client / Atelier apare doar pentru conturile cu rol de atelier (`designer`, `technical`, `commercial`, `admin`).
+- **Backendul trebuie să accepte originea** `http://localhost:5173` în `CORS_ORIGINS`.
+- **Adaptorul** (`src/api/dani.ts`) traduce snapshotul, A2UI v0.8, `workflow.stage`, confirmările prin `RunAgentInput.resume`, estimarea și documentația (care la backend sunt stream-uri). UI-ul nu știe cu ce backend vorbește.
+- **Estimarea nu pornește singură** după fiecare modificare, pentru că rulează agentul de ofertare și consumă din cota AI. Bara de preț arată „Calculează prețul”; „Vezi oferta” calculează prețul dacă lipsește.
+- **Documentația** pornește la acceptarea ofertei. Avansul îl înregistrează atelierul (referința din extras + dovada), apoi poate porni producția.
+- **Ascunse până apar rutele** (`src/api/capabilities.ts`): mutarea și rotirea corpului, camera în L, ușile și ferestrele camerei, reconstrucția din poze, stocul și aprovizionarea, plata demo, costurile interne.
+
+Ce lipsește încă din backend e în `context/BRIEF-AGENT-BACKEND.md`; diferențele de contract în `context/BACKEND-DANI-vs-FRONTEND.md`.
 
 ## Contractul, pe scurt
 
 Tipurile de pe fir sunt în `src/contract/`, cu nume snake_case, exact cum le produce Pydantic.
 
 - **`snapshot.ts`**: `ProjectSnapshot` (proiect, cameră, mobilier, validare, estimare, cotă AI, interacțiune în așteptare), versiuni, materiale, ofertă, comandă, erori. Lungimi în mm, unghiuri în radiani, bani în bani (unități minore, RON).
-- **`agui.ts`**: `RunAgentInput` și evenimentele AG-UI. Contextul aplicației merge în `forwardedProps`: `project_id`, `expected_version_id`, `selected_component_ids`, `role`, plus `a2ui_action` (răspunsul la un formular) sau `trigger` (`session_start`, `order_paid`).
+- **`agui.ts`**: `RunAgentInput` și evenimentele AG-UI. Contextul aplicației merge în `forwardedProps`: `project_id`, `expected_version_id`, `selected_component_ids`, `role`, plus `a2ui_action` (răspunsul la un formular) sau `trigger` (`session_start`, `order_paid`, `order_accepted`). Pe backendul lui Dani, adaptorul le transformă în `action` + `resume`.
 - **`a2ui.ts`**: catalogul de componente pe care agentul le poate cere (BudgetForm, RoomDimensionsForm, MaterialSelector, PriceOptions, ValidationIssues, ConfirmationDialog, QuotaNotice, VersionHistory, QuoteSummary, FurnitureViewer, ComponentInspector) și acțiunile lor.
 
 Evenimente CUSTOM ascultate: `a2ui.surface`, `a2ui.delete`, `activity` (urme A2A/MCP/LangGraph pentru jurnal), `order.updated`.
@@ -50,7 +61,7 @@ Reguli pe care le respectă frontendul:
 
 - Snapshotul din backend e sursa adevărului. Selecția, previzualizarea la tragere și vederea camerei sunt doar stare locală.
 - Orice scriere trimite `expected_version_id`. La `409` frontendul reîncarcă snapshotul și anunță utilizatorul.
-- Prețul nu se calculează în frontend; se afișează starea estimării (`preliminary`, `calculating`, `valid`, `stale`, `incomplete`).
+- Prețul nu se calculează în frontend; se afișează starea estimării (`preliminary`, `calculating`, `valid`, `stale`, `incomplete`, `not_calculated`).
 - Undo/Redo înseamnă `POST /versions/restore` cu ținta explicită; restore creează o versiune nouă.
 - Piesele au ID-uri stabile; chip-ul de selecție din chat („Ușa 2 · Dulap 1”) trimite ID-urile în `selected_component_ids`.
 
@@ -64,10 +75,13 @@ src/
   contract/             tipurile de pe fir: snapshot, AG-UI, A2UI
   api/
     backend.ts          interfața Backend + AgentClient
-    http.ts             implementarea reală: fetch + SSE pentru AG-UI
+    dani.ts             adaptorul pentru backendul echipei (branch backend_dani)
+    http.ts             backend pe contractul direct: fetch + SSE pentru AG-UI
+    auth.ts             login Supabase (email + parolă), reîmprospătarea tokenului
+    capabilities.ts     ce funcții are backendul conectat
     a2uiAdapter.ts      validează suprafețele A2UI primite
     session.ts          rolul curent și headerele
-    index.ts            alege mock sau http
+    index.ts            alege mock, dani sau contract
   state/
     store.ts            starea UI (zustand)
     actions.ts          tot ce face UI-ul: REST, rulare agent, aplicarea evenimentelor

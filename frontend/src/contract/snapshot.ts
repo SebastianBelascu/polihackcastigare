@@ -24,6 +24,8 @@ export type ProjectStatus =
 export interface ProjectSnapshot {
   project_id: string;
   version_id: string | null;
+  /** Numărul versiunii (v1, v2…), dacă backendul îl dă; altfel UI-ul arată ID-ul. */
+  version_number?: number;
   status: ProjectStatus;
   requirements: Requirements;
   room: Room;
@@ -150,9 +152,12 @@ export interface Validation {
   issues: ValidationIssue[];
 }
 
-export type EstimateStatus = 'preliminary' | 'calculating' | 'valid' | 'stale' | 'incomplete';
+/** not_calculated: nu s-a cerut încă nicio estimare (pe backendul real estimarea consumă AI, nu pornește singură). */
+export type EstimateStatus = 'preliminary' | 'calculating' | 'valid' | 'stale' | 'incomplete' | 'not_calculated';
 
 export interface Estimate {
+  /** ID-ul estimării la backend (oferta se emite pe baza lui). */
+  id?: string;
   status: EstimateStatus;
   version_id: string | null;
   total_minor: MoneyMinor | null;
@@ -203,6 +208,8 @@ export interface Material {
   color_hex: string;
   texture: 'wood' | 'flat' | 'metal';
   texture_url?: string | null;
+  /** Codul din catalog (ex. pal_white): după el se caută poza texturii în src/assets/textures. */
+  code?: string;
   available: boolean;
   /** Text scurt pentru client, fără prețuri interne. */
   note?: string;
@@ -286,7 +293,7 @@ export interface Order {
   title: string;
   status: OrderStatus;
   total_minor: MoneyMinor;
-  payment: { status: 'pending' | 'confirmed'; demo: boolean };
+  payment: { status: 'pending' | 'confirmed'; demo: boolean; /** avansul cerut, dacă backendul îl dă */ deposit_minor?: MoneyMinor };
   documentation: {
     status: 'not_started' | 'running' | 'preliminary' | 'approved';
     documents: OrderDocument[];

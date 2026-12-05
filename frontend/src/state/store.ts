@@ -7,6 +7,10 @@ import type { A2UISurface } from '../contract/a2ui';
 import type { Material, Order, ProjectSnapshot, Quote, Vec3, Version } from '../contract/snapshot';
 import type { Role } from '../api/session';
 import { session } from '../api/session';
+import { config } from '../config';
+
+/** Cheia stării salvate în browser, separată pe backend: proiectul din mock nu are sens pe backendul real. */
+export const UI_STORAGE_KEY = config.mock ? 'cota.ui.v2' : `cota.ui.v2@${config.apiUrl}`;
 
 export type Step = 'camera' | 'mobilier' | 'oferta' | 'comanda';
 export type Protocol = 'AG-UI' | 'A2UI' | 'A2A' | 'MCP' | 'LangGraph' | 'REST';
@@ -50,6 +54,9 @@ export interface Notice {
 export interface AppState {
   ready: boolean;
   bootError: string | null;
+  /** Backend real fără sesiune: se arată ecranul de login. */
+  needsLogin: boolean;
+  user: string | null;
   projectId: string | null;
   snapshot: ProjectSnapshot | null;
   materials: Record<string, Material>;
@@ -82,6 +89,8 @@ export const useApp = create<AppState>()(
     (set) => ({
       ready: false,
       bootError: null,
+      needsLogin: false,
+      user: null,
       projectId: null,
       snapshot: null,
       materials: {},
@@ -109,7 +118,7 @@ export const useApp = create<AppState>()(
       set: (p) => set(p),
     }),
     {
-      name: 'cota.ui.v2',
+      name: UI_STORAGE_KEY,
       partialize: (s) => ({
         projectId: s.projectId,
         step: s.step,

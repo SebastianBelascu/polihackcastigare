@@ -2,6 +2,7 @@
 // cu versiunea așteptată; backendul validează și întoarce snapshotul nou.
 
 import { useEffect, useMemo, useState } from 'react';
+import { capabilities } from '../../api';
 import { useApp } from '../../state/store';
 import { patchComponent, select } from '../../state/actions';
 import { dims, findPart, outlineSize } from '../../lib/model';
@@ -67,17 +68,19 @@ export function Inspector() {
         </div>
       </section>
 
-      {!c && (
+      {!c && (capabilities.rotate || capabilities.move) && (
         <section className="inspector__sec row-gap">
-          <button
-            type="button"
-            className="btn btn-quiet btn-sm"
-            disabled={busy}
-            onClick={() => void patchComponent(f.id, { rotation_rad: [0, f.rotation_rad[1] + Math.PI / 2, 0] }, `${f.label ?? 'Corpul'} rotit`)}
-          >
-            Rotește 90°
-          </button>
-          <span className="muted small">Trage corpul în scenă ca să-l muți; se lipește de perete.</span>
+          {capabilities.rotate && (
+            <button
+              type="button"
+              className="btn btn-quiet btn-sm"
+              disabled={busy}
+              onClick={() => void patchComponent(f.id, { rotation_rad: [0, f.rotation_rad[1] + Math.PI / 2, 0] }, `${f.label ?? 'Corpul'} rotit`)}
+            >
+              Rotește 90°
+            </button>
+          )}
+          {capabilities.move && <span className="muted small">Trage corpul în scenă ca să-l muți; se lipește de perete.</span>}
         </section>
       )}
 

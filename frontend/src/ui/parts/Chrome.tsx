@@ -2,8 +2,9 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useApp, type Protocol, type Step } from '../../state/store';
-import { estimate, goto, newProject, openOffer, redo, restore, setRole, undo, undoTarget } from '../../state/actions';
-import { usingMock } from '../../api';
+import { estimate, goto, newProject, openOffer, redo, restore, setRole, signOut, undo, undoTarget, versionLabel } from '../../state/actions';
+import { apiKind, auth, usingMock } from '../../api';
+import { session } from '../../api/session';
 import { lei } from '../../lib/model';
 
 // ---------- bara de sus ----------
@@ -22,6 +23,8 @@ export function TopBar() {
   const quote = useApp((s) => s.quote);
   const order = useApp((s) => s.order);
   const activityOpen = useApp((s) => s.activityOpen);
+  const user = useApp((s) => s.user);
+  const canSwitch = session.allowedRoles.length > 1;
 
   const reachable = (id: Step) => {
     if (id === 'camera' || id === 'mobilier') return !order;
@@ -40,6 +43,7 @@ export function TopBar() {
         </span>
         <b>cotă</b>
         {usingMock && <span className="badge" title="Rulează cu backendul simulat din browser. Setează VITE_API_URL pentru backendul real.">Demo · backend simulat</span>}
+        {!usingMock && apiKind === 'dani' && <span className="badge" title="Conectat la backendul FastAPI + LangGraph al echipei.">Backend real</span>}
       </div>
 
       {role === 'client' && (
@@ -54,6 +58,7 @@ export function TopBar() {
 
       <div className="topbar__right">
         {role === 'client' && snapshot && <QuotaPill />}
+        {canSwitch && (
         <div className="seg glass" role="radiogroup" aria-label="Rol">
           <button type="button" role="radio" aria-checked={role === 'client'} className={role === 'client' ? 'is-on' : ''} onClick={() => setRole('client')}>
             Client
@@ -62,6 +67,7 @@ export function TopBar() {
             Atelier
           </button>
         </div>
+        )}
         <button type="button" className={`icon-btn glass ${activityOpen ? 'is-on' : ''}`} aria-label="Ce fac agenții" title="Ce fac agenții" onClick={() => useApp.setState({ activityOpen: !activityOpen })}>
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
             <path d="M1.5 8h3l2-5 3 10 2-5h3" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
@@ -72,9 +78,19 @@ export function TopBar() {
             Proiect nou
           </button>
         )}
+        {!usingMock && !auth.staticToken && (
+          <button type="button" className="btn btn-quiet btn-sm glass" title={user ?? undefined} onClick={() => confirm(`Ieși din cont${user ? ` (${user})` : ''}?`) && signOut()}>
+            Ieșire
+          </button>
+        )}
       </div>
     </header>
   );
+}
+
+/** ID-urile UUID ale backendului real se arată ca v1, v2…; cele scurte (mock) rămân cum sunt. */
+export function shortVersion(v: { id: string; number: number }) {
+  return v.id.length > 12 ? `v${v.number}` : v.id;
 }
 
 // ---------- cota AI ----------
@@ -101,6 +117,7 @@ const EST_LABEL = {
   valid: 'Preț estimat',
   stale: 'Prețul nu mai e la zi',
   incomplete: 'Lipsesc date pentru preț',
+  not_calculated: 'Prețul nu e calculat încă',
 } as const;
 
 export function PriceBar() {
@@ -117,10 +134,10 @@ export function PriceBar() {
       <div className="pricebar__main">
         <span className="muted small">
           {EST_LABEL[e.status]}
-          {snap.version_id && <> · {snap.version_id}</>}
+          {snap.version_id && <> · {versionLabel(snap)}</>}
           {e.delivery_days ? <> · ~{e.delivery_days} zile</> : null}
         </span>
-        <b className={`price ${e.status === 'calculating' || e.status === 'stale' ? 'is-dim' : ''}`}>{e.status === 'calculating' ? <span className="shimmer">{lei(e.total_minor)}</span> : lei(e.total_minor)}</b>
+        <b className={`price ${e.status === 'calculating' || e.status === 'stale' || e.status === 'not_calculated' ? 'is-dim' : ''}`}>{e.status === 'calculating' ? <span className="shimmer">{lei(e.total_minor)}</span> : lei(e.total_minor)}</b>
         <span className="pricebar__meta">
           {parts.length > 0 && <span className="small muted">cu {parts.join(', ')}</span>}
           {e.budget_status === 'over' && <span className="pill pill-warn">peste buget cu {lei(e.over_budget_minor)}</span>}
@@ -128,9 +145,9 @@ export function PriceBar() {
         </span>
         {e.status === 'incomplete' && e.missing?.length ? <span className="small warn">Lipsește: {e.missing.join(', ')}</span> : null}
       </div>
-      {e.status === 'stale' ? (
-        <button type="button" className="btn btn-quiet" onClick={() => void estimate()} disabled={busy}>
-          Recalculează
+      {e.status === 'stale' || e.status === 'not_calculated' || e.status === 'incomplete' ? (
+        <button type="button" className="btn btn-quiet" onClick={() => void estimate()} disabled={busy || invalid} title={invalid ? 'Rezolvă întâi problemele marcate în scenă' : undefined}>
+          {e.status === 'not_calculated' ? 'Calculează prețul' : 'Recalculează'}
         </button>
       ) : (
         <button type="button" className="btn btn-primary" onClick={() => void openOffer()} disabled={!canOffer} title={invalid ? 'Rezolvă întâi problemele marcate în scenă' : undefined}>
@@ -146,6 +163,7 @@ export function PriceBar() {
 export function VersionControls() {
   const versions = useApp((s) => s.versions);
   const current = useApp((s) => s.snapshot?.version_id);
+  const currentLabel = useApp((s) => versionLabel(s.snapshot));
   const redoStack = useApp((s) => s.redo);
   const busy = useApp((s) => s.busy);
   const [open, setOpen] = useState(false);
@@ -179,7 +197,7 @@ export function VersionControls() {
         </svg>
       </button>
       <button type="button" className="versions__toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {current}
+        {currentLabel}
       </button>
       {open && (
         <div className="popover glass" role="dialog" aria-label="Istoricul versiunilor">
@@ -187,7 +205,7 @@ export function VersionControls() {
           <ol className="history">
             {[...versions].reverse().map((v) => (
               <li key={v.id} className={v.id === current ? 'is-current' : ''}>
-                <span className="history__id">{v.id}</span>
+                <span className="history__id">{shortVersion(v)}</span>
                 <span className="history__desc">
                   {v.description}
                   <em className="muted small">{v.author === 'design_agent' ? 'asistentul' : v.author === 'client' ? 'tu' : v.author === 'staff' ? 'atelierul' : 'sistem'}</em>

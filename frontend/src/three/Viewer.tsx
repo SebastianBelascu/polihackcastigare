@@ -2,6 +2,7 @@
 // deci nu are șabloane de mobilier proprii: geometria vine toată din backend.
 
 import { Suspense, useEffect, useMemo, useRef } from 'react';
+import { capabilities } from '../api';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { Edges, Gltf, Html, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
@@ -288,7 +289,7 @@ function FurnitureGroup({ f, outline, interactive }: { f: Furniture; outline: [n
   const onMove = (e: ThreeEvent<PointerEvent>) => {
     const dr = drag.current;
     if (!dr) return;
-    if (!dr.moved && Math.hypot(e.nativeEvent.clientX - dr.x, e.nativeEvent.clientY - dr.y) < 6) return;
+    if (!dr.moved && (!capabilities.move || Math.hypot(e.nativeEvent.clientX - dr.x, e.nativeEvent.clientY - dr.y) < 6)) return;
     if (!e.ray.intersectPlane(floorPlane, hit)) return;
     if (!dr.moved) {
       dr.moved = true;

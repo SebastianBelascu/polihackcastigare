@@ -12,6 +12,7 @@ import type {
   RoomDimensionsFormProps,
   ValidationIssuesProps,
   VersionHistoryProps,
+  WardrobeBriefProps,
 } from '../../contract/a2ui';
 import type { RoomGeometry } from '../../contract/snapshot';
 import { setSurfaceData, submitSurface } from '../../state/actions';
@@ -109,6 +110,46 @@ function Body({ sf }: { sf: SurfaceState }) {
             <NumField label="Lungime" value={l / 10} onChange={(v) => setRect(w, v * 10, g.height_mm)} />
             <NumField label="Înălțime" value={g.height_mm / 10} onChange={(v) => setRect(w, l, v * 10)} />
           </div>
+        </div>
+      );
+    }
+    case 'WardrobeBrief': {
+      const p = sf.props as unknown as WardrobeBriefProps;
+      const doors = p.door_choices ?? [1, 2, 3, 4];
+      const num = (k: string, f: number) => (Number.isFinite(Number(d[k])) ? Number(d[k]) : f);
+      return (
+        <div className="surface__body brief">
+          {p.note && <p className="muted small">{p.note}</p>}
+          <div className="grid3">
+            <NumField label="Lățime" value={num('width_mm', p.width_mm) / 10} onChange={(v) => put({ width_mm: v * 10 })} />
+            <NumField label="Înălțime" value={num('height_mm', p.height_mm) / 10} onChange={(v) => put({ height_mm: v * 10 })} />
+            <NumField label="Adâncime" value={num('depth_mm', p.depth_mm) / 10} onChange={(v) => put({ depth_mm: v * 10 })} />
+          </div>
+          <div className="brief__row">
+            <span className="brief__label" id={`${sf.surfaceId}-doors`}>Uși</span>
+            <div className="seg seg--inline" role="radiogroup" aria-labelledby={`${sf.surfaceId}-doors`}>
+              {doors.map((n) => (
+                <button key={n} type="button" role="radio" aria-checked={num('doors', p.doors) === n} className={num('doors', p.doors) === n ? 'is-on' : ''} onClick={() => put({ doors: n })}>
+                  {n}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="brief__row">
+            <span className="brief__label">Polițe</span>
+            <Stepper label="polițe" value={num('shelves', p.shelves)} min={0} max={p.max_shelves ?? 8} onChange={(v) => put({ shelves: v })} />
+          </div>
+          <div className="brief__group">
+            <span className="brief__label">Corp și uși</span>
+            <MaterialChoices options={p.body_options} value={String(d.material_id ?? '')} onChange={(id) => put({ material_id: id })} />
+          </div>
+          {p.back_options && p.back_options.length > 1 && (
+            <div className="brief__group">
+              <span className="brief__label">Spate</span>
+              <MaterialChoices options={p.back_options} value={String(d.back_material_id ?? '')} onChange={(id) => put({ back_material_id: id })} />
+            </div>
+          )}
+          {p.back_options?.length === 1 && <p className="muted small">Spatele: {p.back_options[0].name}.</p>}
         </div>
       );
     }
@@ -254,6 +295,20 @@ function Check({ label, checked, onChange }: { label: string; checked: boolean; 
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span>{label}</span>
     </label>
+  );
+}
+
+function Stepper({ label, value, min, max, onChange }: { label: string; value: number; min: number; max: number; onChange: (v: number) => void }) {
+  return (
+    <span className="stepper" role="group" aria-label={label}>
+      <button type="button" aria-label={`Mai puține ${label}`} disabled={value <= min} onClick={() => onChange(Math.max(min, value - 1))}>
+        −
+      </button>
+      <b aria-live="polite">{value}</b>
+      <button type="button" aria-label={`Mai multe ${label}`} disabled={value >= max} onClick={() => onChange(Math.min(max, value + 1))}>
+        +
+      </button>
+    </span>
   );
 }
 

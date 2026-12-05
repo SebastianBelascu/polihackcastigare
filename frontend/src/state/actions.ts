@@ -1,7 +1,9 @@
 // Acțiunile aplicației: fiecare trece prin API (REST) sau prin agent (AG-UI).
 // Nicio regulă de business aici: frontendul trimite intenția și afișează ce confirmă backendul.
 
-import { agent, api, ApiError, newKey, usingMock } from '../api';
+import { agent, api, ApiError, apiKind, auth, capabilities, newKey, usingMock } from '../api';
+import { config } from '../config';
+import { fetchRoles } from '../api/dani';
 import type { ClientDetails, ComponentPatch } from '../api';
 import { toSurface } from '../api/a2uiAdapter';
 import { session, type Role } from '../api/session';
@@ -10,13 +12,21 @@ import { AGENT_LABEL } from '../contract/agui';
 import type { A2UISurface } from '../contract/a2ui';
 import type { Order, ProjectSnapshot, RoomGeometry } from '../contract/snapshot';
 import { findPart, partLabel } from '../lib/model';
+import { withTexture } from '../lib/textures';
+import { briefData, briefSummary } from '../lib/brief';
 import { applyPatch } from './patch';
-import { logActivity, notify, useApp, type Step, type SurfaceState } from './store';
+import { logActivity, notify, UI_STORAGE_KEY, useApp, type Step, type SurfaceState } from './store';
 
 const get = useApp.getState;
 const set = useApp.setState;
 
 // ---------- utilitare ----------
+
+/** „v3” dacă backendul dă numărul versiunii, altfel ID-ul. */
+export function versionLabel(snap: Pick<ProjectSnapshot, 'version_id' | 'version_number'> | null | undefined): string {
+  if (!snap) return '';
+  return snap.version_number != null ? `v${snap.version_number}` : (snap.version_id ?? '');
+}
 
 async function rest<T>(label: string, fn: () => Promise<T>): Promise<T> {
   logActivity('REST', label);
@@ -81,17 +91,59 @@ export function boot() {
   return booting;
 }
 
+/** Pe backendul real: cere login dacă nu există sesiune, apoi află rolurile (GET /me). */
+async function identify(): Promise<boolean> {
+  if (usingMock) return true;
+  if (!auth.signedIn) {
+    set({ needsLogin: true, ready: false });
+    return false;
+  }
+  if (apiKind === 'dani') {
+    const roles = await fetchRoles(config.apiUrl);
+    const staff = roles.some((r) => ['designer', 'technical', 'commercial', 'admin'].includes(r));
+    session.setAllowed(staff ? ['client', 'staff'] : ['client']);
+  }
+  set({ needsLogin: false, user: auth.email, role: session.role });
+  return true;
+}
+
+export async function signIn(email: string, password: string) {
+  await auth.signIn(email, password);
+  booting = null;
+  set({ needsLogin: false, bootError: null });
+  await boot();
+}
+
+/** Cont nou. Întoarce 'confirm_email' dacă Supabase cere confirmare pe mail înainte de login. */
+export async function signUp(email: string, password: string) {
+  const r = await auth.signUp(email, password);
+  if (r === 'signed_in') {
+    booting = null;
+    set({ needsLogin: false, bootError: null });
+    await boot();
+  }
+  return r;
+}
+
+export function signOut() {
+  auth.signOut();
+  localStorage.removeItem(UI_STORAGE_KEY);
+  location.reload();
+}
+
 async function doBoot() {
   try {
+    if (!(await identify())) return;
     const mats = await api.getMaterials();
-    set({ materials: Object.fromEntries(mats.map((m) => [m.id, m])) });
+    set({ materials: Object.fromEntries(mats.map((m) => [m.id, withTexture(m)])) });
     let pid = get().projectId;
     let snap: ProjectSnapshot | null = null;
     if (pid) {
       try {
         snap = await api.getProject(pid);
       } catch (e) {
-        if (!(e instanceof ApiError && (e.status === 404 || e.status === 403))) throw e;
+        // 422: id din alt backend (de ex. din mock) sau stricat; îl uităm și facem proiect nou
+        if (!(e instanceof ApiError && (e.status === 404 || e.status === 403 || e.status === 422))) throw e;
         pid = null;
       }
     }
@@ -110,6 +162,11 @@ async function doBoot() {
     set({ ready: true, step });
   } catch (e) {
     console.error(e);
+    if (e instanceof ApiError && e.status === 401 && !usingMock) {
+      booting = null;
+      set({ needsLogin: true });
+      return;
+    }
     set({ bootError: e instanceof ApiError ? e.body.message : 'Nu ajung la server.' });
   }
 }
@@ -163,6 +220,8 @@ function initialData(sf: A2UISurface): Record<string, unknown> {
       return { reason: '' };
     case 'RoomDimensionsForm':
       return { geometry: p.geometry };
+    case 'WardrobeBrief':
+      return { width_mm: p.width_mm, height_mm: p.height_mm, depth_mm: p.depth_mm, doors: p.doors, shelves: p.shelves, material_id: p.material_id ?? null, back_material_id: p.back_material_id ?? null };
     default:
       return {};
   }
@@ -211,7 +270,7 @@ function applyEvent(e: AgUiEvent) {
       return;
     case 'STATE_SNAPSHOT':
       setSnapshot(e.snapshot);
-      logActivity('AG-UI', 'STATE_SNAPSHOT', `versiunea ${e.snapshot.version_id ?? '—'}`);
+      logActivity('AG-UI', 'STATE_SNAPSHOT', `versiunea ${versionLabel(e.snapshot) || '—'}`);
       return;
     case 'STATE_DELTA': {
       if (!s.snapshot) return void refresh();
@@ -262,7 +321,7 @@ function applyEvent(e: AgUiEvent) {
 
 let running: AbortController | null = null;
 
-export async function runAgent(opts: { message?: string; action?: { surfaceId: string; name: string; data: Record<string, unknown>; interaction_id?: string }; trigger?: 'session_start' | 'order_paid'; orderId?: string }) {
+export async function runAgent(opts: { message?: string; action?: { surfaceId: string; name: string; data: Record<string, unknown>; interaction_id?: string }; trigger?: 'session_start' | 'order_paid' | 'order_accepted'; orderId?: string }) {
   const s = get();
   if (!s.projectId || !s.snapshot) return;
   running?.abort();
@@ -321,6 +380,9 @@ export async function submitSurface(surfaceId: string, name: string) {
   if (!sf || sf.closed || get().busy) return;
   if (!sf.actions.some((a) => a.name === name)) return;
   set({ surfaces: { ...get().surfaces, [surfaceId]: { ...sf, sent: name } } });
+  // formularul de dulap apare în chat și ca mesajul clientului, ca să se vadă ce s-a cerut
+  if (sf.component === 'WardrobeBrief' && name === 'submit_brief')
+    set({ messages: [...get().messages, { id: newKey(), role: 'user', text: briefSummary(briefData(sf.data), get().materials) }] });
   await runAgent({ action: { surfaceId, name, data: sf.data, interaction_id: sf.interaction_id } });
 }
 
@@ -330,7 +392,7 @@ export async function estimate() {
   const s = get();
   if (!s.projectId || !s.snapshot) return;
   try {
-    if (s.snapshot.estimate.status === 'stale') set({ snapshot: { ...s.snapshot, estimate: { ...s.snapshot.estimate, status: 'calculating' } } });
+    if (s.snapshot.estimate.status === 'stale' || s.snapshot.estimate.status === 'not_calculated') set({ snapshot: { ...s.snapshot, estimate: { ...s.snapshot.estimate, status: 'calculating' } } });
     setSnapshot(await rest('POST /estimate', () => api.estimate(s.projectId!, { expected_version_id: s.snapshot!.version_id })));
   } catch (e) {
     handleError(e);
@@ -346,8 +408,8 @@ export async function patchComponent(componentId: string, changes: ComponentPatc
     );
     set({ redo: [] });
     setSnapshot(snap);
-    notify(`${label}: versiunea ${snap.version_id}`, 'success');
-    void estimate();
+    notify(`${label}: ${versionLabel(snap)}`, 'success');
+    if (capabilities.autoEstimate) void estimate();
     return true;
   } catch (e) {
     set({ preview: null });
@@ -366,7 +428,7 @@ export async function restore(targetVersionId: string, mode: 'undo' | 'redo' | '
     if (mode === 'undo' && from) set({ redo: [...get().redo, from] });
     else if (mode === 'redo') set({ redo: get().redo.slice(0, -1) });
     else set({ redo: [] });
-    void estimate();
+    if (capabilities.autoEstimate) void estimate();
   } catch (e) {
     handleError(e);
   }
@@ -445,6 +507,9 @@ export async function acceptQuote(client: ClientDetails) {
     const o = await rest('POST /quotes/accept', () => api.acceptQuote(quote.id, { expected_version_id: quote.version_id, client, idempotency_key: `accept_${quote.id}` }));
     set({ order: o, step: 'comanda' });
     void refresh();
+    // fără plată demo, documentația pornește la acceptare (plata o confirmă atelierul separat)
+    if (!capabilities.demoPayment)
+      void runAgent({ trigger: 'order_accepted', orderId: o.id }).then(() => reloadOrder());
     return true;
   } catch (e) {
     handleError(e, 'Oferta nu a putut fi acceptată.');

@@ -70,6 +70,9 @@ export interface Backend {
   releaseProduction(orderId: string, body: { idempotency_key: string }): Promise<Order>;
   listAccessRequests(): Promise<AccessRequest[]>;
   decideAccessRequest(requestId: string, body: { decision: 'approve' | 'reject'; extra_tokens?: number }): Promise<AccessRequest>;
+
+  /** Doar backendul real: atelierul înregistrează avansul primit prin bancă, cu dovada atașată. */
+  recordPayment?(orderId: string, body: { bank_reference: string; evidence: File; amount_minor?: number }): Promise<Order>;
 }
 
 /** Transportul AG-UI: POST /agent, răspuns text/event-stream. */

@@ -31,8 +31,8 @@ export interface AppForwardedProps {
   role: 'client' | 'staff';
   /** Răspunsul la o suprafață A2UI (buton apăsat + datele formularului). */
   a2ui_action?: A2UIUserAction;
-  /** Porniri fără mesaj: deschiderea workspace-ului, plata confirmată. */
-  trigger?: 'session_start' | 'order_paid';
+  /** Porniri fără mesaj: deschiderea workspace-ului, plata confirmată, oferta acceptată (pornește documentația). */
+  trigger?: 'session_start' | 'order_paid' | 'order_accepted';
   order_id?: string;
 }
 

@@ -5,6 +5,7 @@ import { useApp } from '../../state/store';
 import { acceptQuote, goto } from '../../state/actions';
 import { lei } from '../../lib/model';
 import { FurniturePreview } from '../../three/Viewer';
+import { shortVersion } from '../parts/Chrome';
 
 export function OfferStep() {
   const quote = useApp((s) => s.quote);
@@ -42,7 +43,7 @@ export function OfferStep() {
         <header>
           <h1>Oferta ta</h1>
           <p className="muted small">
-            Versiunea {quote.version_id} · valabilă până pe {valid}
+            Versiunea {shortVersion({ id: quote.version_id, number: snapshot.version_number ?? 0 })} · valabilă până pe {valid}
             {quote.delivery_days ? ` · gata în ~${quote.delivery_days} zile lucrătoare` : ''}
           </p>
         </header>

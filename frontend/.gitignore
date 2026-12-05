@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# secrete (cheile backendului nu au ce căuta în frontend)
+.env
+.env.*
+!.env.example

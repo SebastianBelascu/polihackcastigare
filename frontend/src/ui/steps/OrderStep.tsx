@@ -68,6 +68,10 @@ export function OrderStep() {
           </div>
         )}
 
+        {!usingMock && !order.payment.demo && order.payment.status === 'pending' && order.status !== 'awaiting_payment' && (
+          <p className="callout small">Avansul se plătește prin transfer bancar. Atelierul îl confirmă înainte să pornească producția.</p>
+        )}
+
         {order.documentation.status !== 'not_started' && (
           <div className="docs">
             <h4>Documentația</h4>
