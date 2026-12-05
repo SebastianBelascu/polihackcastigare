@@ -2,42 +2,28 @@
 // Planul e doar previzualizare; backendul acceptă sau respinge geometria la confirmare.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { RoomGeometry, RoomOpening } from '../../contract/snapshot';
+import type { RoomGeometry, RoomOpening, Vec2 } from '../../contract/snapshot';
 import { useApp } from '../../state/store';
 import { capabilities, usingMock } from '../../api';
 import { confirmRoom, goto, refresh, removePhoto, uploadPhotos } from '../../state/actions';
-import { bounds, lOutline, rectOutline, walls } from '../../lib/room';
+import { ROOM_PRESETS, bounds, insertCorner, openingProblem, outlineProblem, presetOutline, rectOutline, removeCorner, resizeOutline, setWallLength, walls, type RoomPreset } from '../../lib/room';
 import { RoomPlan } from '../parts/RoomPlan';
 
+/** Planul în lucru: poligonul în mm (colțuri care se trag), înălțimea în cm, ușile și ferestrele. */
 interface Draft {
-  shape: 'rect' | 'L';
-  w: number; // cm
-  l: number;
-  h: number;
-  cw: number;
-  cl: number;
+  outline: Vec2[];
+  h: number; // cm
   openings: RoomOpening[];
 }
 
 function fromGeometry(g: RoomGeometry | null | undefined): Draft {
-  if (!g) return { shape: 'rect', w: 360, l: 420, h: 260, cw: 120, cl: 150, openings: [] };
-  const b = bounds(g.outline_mm);
-  const isL = g.outline_mm.length === 6;
-  let cw = 120;
-  let cl = 150;
-  if (isL) {
-    const p = g.outline_mm;
-    cw = (p[2][0] - p[3][0]) / 10;
-    cl = (p[4][1] - p[3][1]) / 10;
-  }
-  return { shape: isL ? 'L' : 'rect', w: (b.maxX - b.minX) / 10, l: (b.maxZ - b.minZ) / 10, h: g.height_mm / 10, cw, cl, openings: g.openings };
+  if (!g) return { outline: rectOutline(3600, 4200), h: 260, openings: [] };
+  return { outline: g.outline_mm, h: g.height_mm / 10, openings: g.openings };
 }
 
 function toGeometry(d: Draft): RoomGeometry {
-  const mm = (v: number) => Math.round(v * 10);
-  const outline = d.shape === 'L' ? lOutline(mm(d.w), mm(d.l), mm(d.cw), mm(d.cl)) : rectOutline(mm(d.w), mm(d.l));
-  const n = outline.length;
-  return { outline_mm: outline, height_mm: mm(d.h), openings: d.openings.map((o) => ({ ...o, wall_index: o.wall_index % n })) };
+  const n = d.outline.length;
+  return { outline_mm: d.outline, height_mm: Math.round(d.h * 10), openings: d.openings.map((o) => ({ ...o, wall_index: o.wall_index % n })) };
 }
 
 const WALL_NAMES = ['spate', 'dreapta', 'față', 'stânga'];
@@ -53,10 +39,15 @@ export function RoomStep() {
   const working = recon?.status === 'queued' || recon?.status === 'running';
   const [draft, setDraft] = useState<Draft>(() => fromGeometry(room?.geometry));
   const [saving, setSaving] = useState(false);
+  const [wall, setWall] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const geometry = useMemo(() => toGeometry(draft), [draft]);
   const ws = useMemo(() => walls(geometry.outline_mm), [geometry]);
+  const problem = useMemo(() => outlineProblem(geometry.outline_mm) ?? openingProblem(geometry.outline_mm, geometry.openings, geometry.height_mm), [geometry]);
+  const box = bounds(draft.outline);
+  const W = (box.maxX - box.minX) / 10;
+  const L = (box.maxZ - box.minZ) / 10;
 
   // cât lucrează reconstrucția, citim snapshotul periodic (merge la fel cu backendul real)
   useEffect(() => {
@@ -89,7 +80,15 @@ export function RoomStep() {
   const confirmed = room?.measurements_status === 'confirmed';
   const photos = room?.assets?.filter((a) => a.kind === 'photo') ?? [];
 
+  const preset = (kind: RoomPreset) => {
+    const outline = presetOutline(kind, W * 10, L * 10);
+    setWall(null);
+    put({ outline, openings: draft.openings.map((o) => ({ ...o, wall_index: o.wall_index % outline.length })) });
+  };
+  const sel = wall != null && wall < ws.length ? ws[wall] : null;
+
   const onConfirm = async () => {
+    if (problem) return;
     setSaving(true);
     const ok = await confirmRoom(geometry);
     setSaving(false);
@@ -150,26 +149,29 @@ export function RoomStep() {
         <fieldset className="card">
           <legend>Forma și cotele</legend>
           {capabilities.roomShapes && (
-            <div className="seg seg--inline" role="radiogroup" aria-label="Forma camerei">
-              <button type="button" role="radio" aria-checked={draft.shape === 'rect'} className={draft.shape === 'rect' ? 'is-on' : ''} onClick={() => put({ shape: 'rect', openings: draft.openings.map((o) => ({ ...o, wall_index: o.wall_index % 4 })) })}>
-                Dreptunghi
-              </button>
-              <button type="button" role="radio" aria-checked={draft.shape === 'L'} className={draft.shape === 'L' ? 'is-on' : ''} onClick={() => put({ shape: 'L' })}>
-                În formă de L
-              </button>
-            </div>
+            <>
+              <div className="kinds" role="group" aria-label="Pornește de la o formă">
+                {ROOM_PRESETS.map((p) => (
+                  <button key={p.id} type="button" className="kind" onClick={() => preset(p.id)}>
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <p className="small muted">Trage colțurile din plan. „+” de pe un perete adaugă un colț, dublu clic pe un colț îl scoate, Shift ține unghiurile la 15°.</p>
+            </>
           )}
           <div className="grid3">
-            <Num label="Lățime" value={draft.w} onChange={(w) => put({ w })} />
-            <Num label="Lungime" value={draft.l} onChange={(l) => put({ l })} />
+            <Num label="Lățime" value={W} onChange={(w) => put({ outline: resizeOutline(draft.outline, w * 10, L * 10) })} />
+            <Num label="Lungime" value={L} onChange={(l) => put({ outline: resizeOutline(draft.outline, W * 10, l * 10) })} />
             <Num label="Înălțime" value={draft.h} onChange={(h) => put({ h })} />
           </div>
-          {draft.shape === 'L' && (
-            <div className="grid3">
-              <Num label="Colț tăiat, lățime" value={draft.cw} onChange={(cw) => put({ cw })} />
-              <Num label="Colț tăiat, lungime" value={draft.cl} onChange={(cl) => put({ cl })} />
+          {sel && (
+            <div className="grid3 wall-edit">
+              <Num label={`Peretele ${sel.index + 1}`} value={sel.length / 10} onChange={(v) => put({ outline: setWallLength(draft.outline, sel.index, v * 10) })} />
+              <p className="small muted">Schimbi lungimea mutând colțul de la capătul lui, pe aceeași direcție.</p>
             </div>
           )}
+          {problem && <p className="callout callout--warn small">{problem}</p>}
         </fieldset>
 
         {capabilities.openings && (
@@ -208,7 +210,7 @@ export function RoomStep() {
         )}
 
         <footer className="room__actions">
-          <button type="button" className="btn btn-primary" onClick={() => void onConfirm()} disabled={saving || busy || working}>
+          <button type="button" className="btn btn-primary" onClick={() => void onConfirm()} disabled={saving || busy || working || !!problem}>
             {confirmed ? 'Salvează cotele' : 'Confirm cotele'}
           </button>
           <button type="button" className="btn btn-quiet" onClick={() => goto('mobilier')}>
@@ -223,10 +225,33 @@ export function RoomStep() {
           <div className="plan-card__head">
             <span>{estimated ? 'Estimare din poze · neconfirmată' : confirmed ? 'Cote confirmate' : 'Plan'}</span>
             <span className="muted small">
-              {(draft.w / 100).toFixed(2).replace('.', ',')} × {(draft.l / 100).toFixed(2).replace('.', ',')} m · h {(draft.h / 100).toFixed(2).replace('.', ',')} m
+              {(W / 100).toFixed(2).replace('.', ',')} × {(L / 100).toFixed(2).replace('.', ',')} m · h {(draft.h / 100).toFixed(2).replace('.', ',')} m
             </span>
           </div>
-          <RoomPlan g={geometry} estimated={estimated} furniture={furniture} />
+          <RoomPlan
+            g={geometry}
+            estimated={estimated}
+            furniture={furniture}
+            edit={
+              capabilities.roomShapes
+                ? {
+                    onOutline: (outline) => put({ outline }),
+                    onInsert: (i) => {
+                      const r = insertCorner(draft.outline, draft.openings, i);
+                      put({ outline: r.outline, openings: r.openings });
+                    },
+                    onRemove: (k) => {
+                      const r = removeCorner(draft.outline, draft.openings, k);
+                      setWall(null);
+                      put({ outline: r.outline, openings: r.openings });
+                    },
+                    selectedWall: wall,
+                    onSelectWall: setWall,
+                    invalid: !!problem,
+                  }
+                : undefined
+            }
+          />
         </div>
       </section>
     </main>

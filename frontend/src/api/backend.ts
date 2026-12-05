@@ -28,11 +28,13 @@ export interface ComponentPatch {
     position_mm?: Vec3;
     rotation_rad?: Vec3;
     material_id?: string;
+    /** mâner, stil ușă, capăt rotunjit: corpul se regenerează cu ele */
+    options?: Partial<FurnitureOptions>;
   };
 }
 
 export type { ClientDetails } from '../contract/snapshot';
-import type { ClientDetails } from '../contract/snapshot';
+import type { CatalogParts, ClientDetails, FurnitureOptions } from '../contract/snapshot';
 
 export interface Backend {
   // proiecte — din documente
@@ -46,6 +48,12 @@ export interface Backend {
   restoreVersion(projectId: string, body: { expected_version_id: string | null; target_version_id: string }): Promise<ProjectSnapshot>;
   estimate(projectId: string, body: { expected_version_id: string | null }): Promise<ProjectSnapshot>;
   acceptQuote(quoteId: string, body: { expected_version_id: string; client: ClientDetails; idempotency_key: string }): Promise<Order>;
+  /** Componentele și accesoriile active din catalog, cu prețuri. */
+  catalogParts?(): Promise<CatalogParts>;
+  /** Admin: toate rândurile (și cele inactive) dintr-o listă a catalogului. */
+  adminCatalog?(resource: 'component_types' | 'accessories'): Promise<CatalogParts['component_types'] | CatalogParts['accessories']>;
+  /** Admin: adaugă (id null) sau modifică un rând. */
+  saveCatalogRow?(resource: 'component_types' | 'accessories', id: string | null, body: Record<string, unknown>): Promise<void>;
   /** Export comenzi pentru contabilitate (CSV cu CUI, TVA, avans). Lipsă = backendul nu îl are. */
   exportOrdersCsv?(): Promise<Blob>;
   getAiUsage(projectId: string): Promise<AiUsage>;

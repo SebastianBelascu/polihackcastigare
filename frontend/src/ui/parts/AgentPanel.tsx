@@ -40,8 +40,8 @@ const SUGGEST = usingMock
       selected: ['Fă asta din nuc', 'Scoate polița asta', 'Fă ușa selectată cu 100 mm mai lată'],
     }
   : {
-      empty: ['Adaugă mobilier', 'Un pat de 160 × 200 din stejar natur', 'Un dulap alb de 100 cm, cu 2 uși', 'Ce materiale aveți?'],
-      design: ['Adaugă mobilier', 'Pune o noptieră lângă pat', 'Vreau corpul din stejar închis', 'Calculează prețul'],
+      empty: ['Adaugă mobilier', 'Adaugă bucătărie', 'Un pat de 160 × 200 din stejar natur', 'Ce materiale aveți?'],
+      design: ['Adaugă mobilier', 'Adaugă bucătărie', 'Pune o noptieră lângă pat', 'Calculează prețul'],
       selected: ['Fă asta din stejar închis', 'Mai adaugă o poliță', 'Fă-l mai lat cu 10 cm'],
     };
 

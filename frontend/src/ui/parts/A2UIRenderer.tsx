@@ -13,7 +13,11 @@ import type {
   ValidationIssuesProps,
   VersionHistoryProps,
   WardrobeBriefProps,
+  KitchenBriefProps,
+  KitchenAppliance,
 } from '../../contract/a2ui';
+import { APPLIANCE_RO, MIN_KITCHEN_MM, MODULE_RO, kitchenModules } from '../../lib/kitchen';
+import { ROUNDABLE } from '../../lib/catalogParts';
 import type { RoomGeometry } from '../../contract/snapshot';
 import { setSurfaceData, submitSurface } from '../../state/actions';
 import { useApp, type SurfaceState } from '../../state/store';
@@ -194,6 +198,168 @@ function Body({ sf }: { sf: SurfaceState }) {
             </div>
           )}
           {p.back_options?.length === 1 && <p className="muted small">Spatele: {p.back_options[0].name}.</p>}
+          {ROUNDABLE.has(kind) && (
+            <>
+              <label className="check">
+                <input type="checkbox" checked={!!d.rounded_end} onChange={(e) => put({ rounded_end: e.target.checked ? { side: 'right', radius_mm: 150 } : null })} />
+                <span>Colț rotunjit la blat (capătul deschis)</span>
+              </label>
+              {!!d.rounded_end && (
+                <>
+                  <div className="kinds" role="radiogroup" aria-label="Capătul rotunjit">
+                    {(['left', 'right'] as const).map((side) => {
+                      const r = d.rounded_end as { side: 'left' | 'right'; radius_mm: number };
+                      return (
+                        <button key={side} type="button" role="radio" aria-checked={r.side === side} className={`kind ${r.side === side ? 'is-on' : ''}`} onClick={() => put({ rounded_end: { ...r, side } })}>
+                          {side === 'left' ? 'Stânga' : 'Dreapta'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <label className="slider">
+                    <span className="slider__top">
+                      <span>Rază</span>
+                      <b>{(d.rounded_end as { radius_mm: number }).radius_mm / 10} cm</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={50}
+                      max={300}
+                      step={10}
+                      value={(d.rounded_end as { radius_mm: number }).radius_mm}
+                      onChange={(e) => put({ rounded_end: { ...(d.rounded_end as object), radius_mm: Number(e.target.value) } })}
+                    />
+                  </label>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      );
+    }
+    case 'KitchenBrief': {
+      const p = sf.props as unknown as KitchenBriefProps;
+      const wall = p.walls.find((w) => w.index === Number(d.wall_index ?? p.wall_index)) ?? p.walls[0];
+      const maxLen = Math.min(6000, wall ? wall.length_mm : 6000);
+      const length = clamp(Number(d.length_mm ?? p.length_mm), [MIN_KITCHEN_MM, maxLen]);
+      const app = { ...p.appliances, ...((d.appliances as Record<KitchenAppliance, boolean>) ?? {}) };
+      const modules = kitchenModules(app, length);
+      const rounded = (d.rounded_end as KitchenBriefProps['rounded_end']) ?? null;
+      const doorId = (d.door_accessory_id as string | null) ?? null;
+      const price = (minor: number, unit = 'buc') => `${lei(minor)}/${unit}`;
+      return (
+        <div className="surface__body brief">
+          {p.note && <p className="muted small">{p.note}</p>}
+          {p.walls.length > 1 && (
+            <label className="field">
+              <span>Peretele</span>
+              <select
+                value={wall?.index ?? 0}
+                onChange={(e) => {
+                  const w = p.walls.find((x) => x.index === Number(e.target.value));
+                  put({ wall_index: Number(e.target.value), ...(w && { length_mm: clamp(length, [MIN_KITCHEN_MM, Math.min(6000, w.length_mm)]) }) });
+                }}
+              >
+                {p.walls.map((w) => (
+                  <option key={w.index} value={w.index}>
+                    {w.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="slider">
+            <span className="slider__top">
+              <span>Lungimea frontului</span>
+              <b>{(length / 10).toLocaleString('ro-RO')} cm</b>
+            </span>
+            <input type="range" min={MIN_KITCHEN_MM} max={maxLen} step={10} value={length} onChange={(e) => put({ length_mm: Number(e.target.value) })} />
+          </label>
+          <div className="brief__group">
+            <span className="brief__label">Aparate (le aduci tu, rămâne loc pentru ele)</span>
+            <div className="kinds">
+              {(Object.keys(APPLIANCE_RO) as KitchenAppliance[]).map((k) => (
+                <button key={k} type="button" role="checkbox" aria-checked={!!app[k]} className={`kind ${app[k] ? 'is-on' : ''}`} onClick={() => put({ appliances: { ...app, [k]: !app[k] } })}>
+                  {APPLIANCE_RO[k]}
+                </button>
+              ))}
+            </div>
+          </div>
+          {modules ? (
+            <div className="kmods" aria-label="Modulele, de la stânga la dreapta">
+              {modules.map((m, i) => (
+                <span key={i} className={`kmod kmod--${m.type}`} style={{ flexGrow: m.width_mm }} title={`${MODULE_RO[m.type]} · ${m.width_mm / 10} cm`}>
+                  {m.width_mm >= 450 ? MODULE_RO[m.type] : ''}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="callout callout--warn small">Aparatele alese nu încap în {length / 10} cm. Lungește frontul sau scoate un aparat.</p>
+          )}
+          <div className="brief__group">
+            <span className="brief__label">Corp și fronturi</span>
+            <MaterialChoices options={p.body_options} value={String(d.material_id ?? '')} onChange={(id) => put({ material_id: id })} />
+          </div>
+          {p.worktop_options.length > 1 && (
+            <div className="brief__group">
+              <span className="brief__label">Blat</span>
+              <MaterialChoices options={p.worktop_options} value={String(d.worktop_material_id ?? '')} onChange={(id) => put({ worktop_material_id: id })} />
+            </div>
+          )}
+          {p.handle_options.length > 0 && (
+            <label className="field">
+              <span>Mâner</span>
+              <select value={String(d.handle_id ?? '')} onChange={(e) => put({ handle_id: e.target.value || null })}>
+                <option value="">Fără mâner (push-to-open)</option>
+                {p.handle_options.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name} · {price(h.price_minor)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {p.door_options.length > 0 && (
+            <label className="field">
+              <span>Uși</span>
+              <select
+                value={doorId ?? ''}
+                onChange={(e) => {
+                  const o = p.door_options.find((x) => x.id === e.target.value);
+                  put({ door_accessory_id: o?.id ?? null, door_style: o?.style ?? 'panel' });
+                }}
+              >
+                <option value="">Din materialul corpului</option>
+                {p.door_options.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name} · {price(o.price_minor, 'mp')}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="check">
+            <input type="checkbox" checked={!!rounded} onChange={(e) => put({ rounded_end: e.target.checked ? { side: 'right', radius_mm: 150 } : null })} />
+            <span>Capăt rotunjit la blat</span>
+          </label>
+          {rounded && (
+            <>
+              <div className="kinds" role="radiogroup" aria-label="Capătul rotunjit">
+                {(['left', 'right'] as const).map((side) => (
+                  <button key={side} type="button" role="radio" aria-checked={rounded.side === side} className={`kind ${rounded.side === side ? 'is-on' : ''}`} onClick={() => put({ rounded_end: { ...rounded, side } })}>
+                    {side === 'left' ? 'Stânga' : 'Dreapta'}
+                  </button>
+                ))}
+              </div>
+              <label className="slider">
+                <span className="slider__top">
+                  <span>Rază</span>
+                  <b>{rounded.radius_mm / 10} cm</b>
+                </span>
+                <input type="range" min={50} max={300} step={10} value={rounded.radius_mm} onChange={(e) => put({ rounded_end: { ...rounded, radius_mm: Number(e.target.value) } })} />
+              </label>
+            </>
+          )}
         </div>
       );
     }

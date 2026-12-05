@@ -12,6 +12,8 @@ export type Role = 'client' | 'staff';
 let role: Role = (localStorage.getItem('cota.role') as Role | null) ?? 'client';
 /** Rolurile primite de la backend (GET /me). Pe mock: ambele. */
 let allowed: Role[] = ['client', 'staff'];
+/** Administrator (poate edita catalogul). Pe mock: da. */
+let admin = config.apiKind !== 'dani';
 
 export const session = {
   get role() {
@@ -19,6 +21,12 @@ export const session = {
   },
   get allowedRoles() {
     return allowed;
+  },
+  get admin() {
+    return admin;
+  },
+  setAdmin(v: boolean) {
+    admin = v;
   },
   setRole(r: Role) {
     if (!allowed.includes(r)) return;

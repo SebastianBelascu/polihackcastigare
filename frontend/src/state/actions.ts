@@ -14,6 +14,7 @@ import type { Order, ProjectSnapshot, RoomGeometry } from '../contract/snapshot'
 import { findPart, partLabel } from '../lib/model';
 import { withTexture } from '../lib/textures';
 import { briefData, briefSummary } from '../lib/brief';
+import { kitchenData, kitchenModules, kitchenSummary } from '../lib/kitchen';
 import { applyPatch } from './patch';
 import { logActivity, notify, UI_STORAGE_KEY, useApp, type Step, type SurfaceState } from './store';
 
@@ -102,6 +103,7 @@ async function identify(): Promise<boolean> {
     const roles = await fetchRoles(config.apiUrl);
     const staff = roles.some((r) => ['designer', 'technical', 'commercial', 'admin'].includes(r));
     session.setAllowed(staff ? ['client', 'staff'] : ['client']);
+    session.setAdmin(roles.includes('admin'));
   }
   set({ needsLogin: false, user: auth.email, role: session.role });
   return true;
@@ -220,6 +222,8 @@ function initialData(sf: A2UISurface): Record<string, unknown> {
       return { reason: '' };
     case 'RoomDimensionsForm':
       return { geometry: p.geometry };
+    case 'KitchenBrief':
+      return { wall_index: p.wall_index, length_mm: p.length_mm, height_mm: p.height_mm, appliances: p.appliances, material_id: p.material_id ?? null, back_material_id: p.back_material_id ?? null, worktop_material_id: p.worktop_material_id ?? null, handle_id: p.handle_id ?? null, door_accessory_id: p.door_accessory_id ?? null, door_style: 'panel', rounded_end: p.rounded_end ?? null };
     case 'WardrobeBrief':
       return { type: p.type ?? 'wardrobe', width_mm: p.width_mm, height_mm: p.height_mm, depth_mm: p.depth_mm, doors: p.doors, drawers: p.drawers ?? 0, shelves: p.shelves, material_id: p.material_id ?? null, back_material_id: p.back_material_id ?? null };
     default:
@@ -383,6 +387,11 @@ export async function submitSurface(surfaceId: string, name: string) {
   // formularul de dulap apare în chat și ca mesajul clientului, ca să se vadă ce s-a cerut
   if (sf.component === 'WardrobeBrief' && name === 'submit_brief')
     set({ messages: [...get().messages, { id: newKey(), role: 'user', text: briefSummary(briefData(sf.data), get().materials) }] });
+  if (sf.component === 'KitchenBrief' && name === 'submit_kitchen') {
+    const k = kitchenData(sf.data);
+    if (!kitchenModules(k.appliances, k.length_mm)) return set({ surfaces: { ...get().surfaces, [surfaceId]: { ...sf, sent: undefined } } });
+    set({ messages: [...get().messages, { id: newKey(), role: 'user', text: kitchenSummary(k) }] });
+  }
   await runAgent({ action: { surfaceId, name, data: sf.data, interaction_id: sf.interaction_id } });
 }
 

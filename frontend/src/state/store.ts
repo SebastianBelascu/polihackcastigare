@@ -42,6 +42,8 @@ export interface ActivityRow {
 export interface Preview {
   furnitureId: string;
   position?: Vec3;
+  /** Rotirea pe verticală în timpul tragerii (corpul ia unghiul peretelui de care se lipește). */
+  rotY?: number;
   scale?: Vec3;
 }
 

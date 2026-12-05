@@ -15,6 +15,7 @@ export interface BriefData {
   shelves: number;
   material_id: string | null;
   back_material_id?: string | null;
+  rounded_end?: { side: 'left' | 'right'; radius_mm: number } | null;
 }
 
 const cm = (mm: number) => `${Math.round(mm / 10)} cm`;
@@ -33,6 +34,7 @@ export function briefData(d: Record<string, unknown>): BriefData {
     shelves: k(d.shelves, tpl.defaults.shelves),
     material_id: d.material_id ? String(d.material_id) : null,
     back_material_id: d.back_material_id ? String(d.back_material_id) : null,
+    rounded_end: (d.rounded_end as BriefData['rounded_end']) ?? null,
   };
 }
 
@@ -68,5 +70,6 @@ export function briefMessage(b: BriefData, mats: Record<string, Material | undef
   const back = ref(b.back_material_id);
   if (body) parts.push(`corpul din ${body}`);
   if (back) parts.push(`spatele din ${back}`);
+  if (b.rounded_end) parts.push(`capăt rotunjit în ${b.rounded_end.side === 'left' ? 'stânga' : 'dreapta'}, rază ${cm(b.rounded_end.radius_mm)} (rounded_end ${JSON.stringify(b.rounded_end)})`);
   return `${parts.join(', ')}. Am completat toate datele în formular: fă direct propunerea, într-un loc liber din cameră.`;
 }

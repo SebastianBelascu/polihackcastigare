@@ -10,9 +10,9 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import type { Component, Furniture, Material, RoomGeometry, Vec3 } from '../contract/snapshot';
 import { useApp } from '../state/store';
 import { patchComponent, select } from '../state/actions';
-import { bounds, snapPosition, walls } from '../lib/room';
+import { bounds, snapPosition, snapToWall, walls } from '../lib/room';
 import { cmLabel, dims, findPart, isFront, outlineSize } from '../lib/model';
-import { meshMaterial, parquet, type Variant } from './textures';
+import { meshMaterial, parquet, partMaterial, type Variant } from './textures';
 
 const M = 0.001;
 const toM = (v: Vec3): [number, number, number] => [v[0] * M, v[1] * M, v[2] * M];
@@ -276,6 +276,7 @@ function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furnit
   const d = dims(f);
 
   const pos = preview?.position ?? f.position_mm;
+  const rotation: Vec3 = preview?.rotY != null ? [0, preview.rotY, 0] : f.rotation_rad;
   const wholeSelected = selection.includes(f.id);
   const wholeIssue = issueIds.includes(f.id);
 
@@ -297,8 +298,10 @@ function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furnit
       document.body.style.cursor = 'grabbing';
     }
     const raw: Vec3 = [dr.pos0[0] + (hit.x - dr.hit0.x) / M, 0, dr.pos0[2] + (hit.z - dr.hit0.z) / M];
-    const snapped = outline ? snapPosition(d.width, d.depth, raw, f.rotation_rad[1], outline) : raw;
-    useApp.setState({ preview: { furnitureId: f.id, position: snapped } });
+    // lângă un perete (oricât de înclinat) corpul ia unghiul lui și se lipește; altfel doar snap pe axe
+    const onWall = outline ? snapToWall(d.width, d.depth, raw, f.rotation_rad[1], outline) : null;
+    if (onWall) useApp.setState({ preview: { furnitureId: f.id, position: onWall.position, rotY: onWall.rotY } });
+    else useApp.setState({ preview: { furnitureId: f.id, position: outline ? snapPosition(d.width, d.depth, raw, f.rotation_rad[1], outline) : raw } });
   };
   const onUp = (e: ThreeEvent<PointerEvent>) => {
     const dr = drag.current;
@@ -308,8 +311,11 @@ function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furnit
     if (controls) controls.enabled = true;
     document.body.style.cursor = '';
     if (dr.moved) {
-      const p = useApp.getState().preview?.position;
-      if (p && (p[0] !== f.position_mm[0] || p[2] !== f.position_mm[2])) void patchComponent(f.id, { position_mm: p }, `${f.label ?? 'Corpul'} mutat`);
+      const pv = useApp.getState().preview;
+      const p = pv?.position;
+      const turned = pv?.rotY != null && Math.abs(pv.rotY - f.rotation_rad[1]) > 1e-4;
+      if (p && (p[0] !== f.position_mm[0] || p[2] !== f.position_mm[2] || turned))
+        void patchComponent(f.id, turned ? { position_mm: p, rotation_rad: [0, pv!.rotY!, 0] } : { position_mm: p }, `${f.label ?? 'Corpul'} mutat`);
       else useApp.setState({ preview: null });
     } else {
       select(dr.picked, e.nativeEvent.shiftKey);
@@ -319,7 +325,7 @@ function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furnit
   const selectedComp = selection.map((id) => f.components.find((c) => c.id === id)).find(Boolean) ?? null;
 
   return (
-    <group position={toM(pos)} rotation={f.rotation_rad}>
+    <group position={toM(pos)} rotation={rotation}>
       <group
         scale={preview?.scale ?? [1, 1, 1]}
         onPointerDown={onDown}
@@ -354,21 +360,47 @@ function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furnit
 
 const geoCache = new Map<string, THREE.ExtrudeGeometry>();
 function panelGeometry(c: Component) {
-  const key = `${c.outline_mm.map((v) => v.join(',')).join(';')}|${c.thickness_mm}`;
+  const radii = c.corner_radii_mm ?? [];
+  const key = `${c.outline_mm.map((v) => v.join(',')).join(';')}|${c.thickness_mm}|${radii.join(',')}`;
   let g = geoCache.get(key);
   if (!g) {
-    const shape = new THREE.Shape(c.outline_mm.map(([x, y]) => new THREE.Vector2(x * M, y * M)));
-    g = new THREE.ExtrudeGeometry(shape, { depth: c.thickness_mm * M, bevelEnabled: false });
+    const shape = radii.some((r) => r > 0) ? roundedShape(c.outline_mm, radii) : new THREE.Shape(c.outline_mm.map(([x, y]) => new THREE.Vector2(x * M, y * M)));
+    g = new THREE.ExtrudeGeometry(shape, { depth: c.thickness_mm * M, bevelEnabled: false, curveSegments: 16 });
     geoCache.set(key, g);
   }
   return g;
+}
+
+/** Contur cu colțuri rotunjite: fiecare colț cu rază devine un arc tangent la cele două laturi. */
+function roundedShape(outline: Vec2[], radii: number[]) {
+  const n = outline.length;
+  const shape = new THREE.Shape();
+  outline.forEach((p, i) => {
+    const r = radii[i] ?? 0;
+    const prev = outline[(i - 1 + n) % n];
+    const next = outline[(i + 1) % n];
+    const toward = (q: Vec2, len: number): [number, number] => {
+      const l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+      return [(p[0] + ((q[0] - p[0]) / l) * len) * M, (p[1] + ((q[1] - p[1]) / l) * len) * M];
+    };
+    const start = r > 0 ? toward(prev, r) : [p[0] * M, p[1] * M];
+    if (i === 0) shape.moveTo(start[0], start[1]);
+    else shape.lineTo(start[0], start[1]);
+    if (r > 0) {
+      const end = toward(next, r);
+      shape.quadraticCurveTo(p[0] * M, p[1] * M, end[0], end[1]);
+    }
+  });
+  shape.closePath();
+  return shape;
 }
 
 const VERTICAL_GRAIN = new Set(['door', 'side', 'divider', 'back']);
 
 function Part({ c, furnitureId, material, variant, outlined, ghost, sketch = false }: { c: Component; furnitureId: string; material: Material | undefined; variant: Variant; outlined: boolean; ghost: boolean; sketch?: boolean }) {
   const geometry = panelGeometry(c);
-  const mat = meshMaterial(material, VERTICAL_GRAIN.has(c.type), variant);
+  const kind = c.kind ?? 'board';
+  const mat = kind === 'board' ? meshMaterial(material, VERTICAL_GRAIN.has(c.type), variant) : partMaterial(kind, variant);
   return (
     <mesh
       geometry={geometry}

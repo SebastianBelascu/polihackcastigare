@@ -37,11 +37,12 @@ const all: Capabilities = {
   internalCosts: true,
 };
 
+// Backendul dani validează camere poligonale, uși/ferestre și rotirea pe verticală.
 const dani: Capabilities = {
-  move: config.capFlags.move,
-  rotate: config.capFlags.rotate,
-  roomShapes: false,
-  openings: config.capFlags.openings,
+  move: true,
+  rotate: true,
+  roomShapes: true,
+  openings: true,
   reconstruction: false,
   inventory: false,
   demoPayment: config.capFlags.demoPayment,

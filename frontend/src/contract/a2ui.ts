@@ -23,7 +23,8 @@ export type A2UICatalogName =
   | 'QuotaNotice'
   | 'VersionHistory'
   | 'QuoteSummary'
-  | 'WardrobeBrief';
+  | 'WardrobeBrief'
+  | 'KitchenBrief';
 
 export interface A2UIAction {
   name: string;
@@ -147,6 +148,30 @@ export interface WardrobeBriefProps {
   max_shelves?: number;
 }
 // acțiuni: submit_brief { type, width_mm, height_mm, depth_mm, doors, drawers, shelves, material_id, back_material_id } · skip {}
+
+export type KitchenAppliance = 'fridge' | 'oven' | 'hob' | 'sink' | 'dishwasher' | 'hood';
+
+/** O bucătărie nouă: peretele, lungimea frontului, aparatele, finisajele. Cotele în mm. */
+export interface KitchenBriefProps {
+  note?: string;
+  walls: { index: number; length_mm: number; label: string }[];
+  wall_index: number;
+  length_mm: number;
+  height_mm: number;
+  appliances: Record<KitchenAppliance, boolean>;
+  material_id: string | null;
+  back_material_id: string | null;
+  body_options: { material_id: string; name: string; note?: string }[];
+  worktop_material_id: string | null;
+  worktop_options: { material_id: string; name: string; note?: string }[];
+  handle_id: string | null;
+  handle_options: { id: string; name: string; price_minor: number }[];
+  /** null = uși din materialul corpului */
+  door_accessory_id: string | null;
+  door_options: { id: string; name: string; style: 'glass' | 'mirror'; price_minor: number }[];
+  rounded_end: { side: 'left' | 'right'; radius_mm: number } | null;
+}
+// acțiuni: submit_kitchen { wall_index, length_mm, height_mm, appliances, material_id, worktop_material_id, handle_id, door_accessory_id, door_style, rounded_end } · skip {}
 
 export interface ComponentRefProps {
   component_ids: string[];

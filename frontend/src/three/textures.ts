@@ -57,6 +57,9 @@ export function woodCanvas(base: string, flat: boolean, size = 512, planks = 0) 
 
 const texCache = new Map<string, THREE.Texture>();
 const matCache = new Map<string, THREE.MeshStandardMaterial>();
+
+/** Albastru pastel pentru locul rezervat aparatelor (frigider, cuptor, plită...). */
+export const APPLIANCE_HEX = '#A9C8E8';
 const loader = new THREE.TextureLoader();
 
 function textureFor(m: Material, vertical: boolean) {
@@ -76,16 +79,26 @@ function textureFor(m: Material, vertical: boolean) {
 export type Variant = 'normal' | 'selected' | 'issue' | 'ghost';
 
 /** Material Three.js pentru un material din catalog. Cache după id, orientarea fibrei și variantă. */
-export function meshMaterial(m: Material | undefined, vertical: boolean, variant: Variant): THREE.MeshStandardMaterial {
-  const id = m?.id ?? 'unknown';
-  const key = `${id}:${vertical}:${variant}`;
+/** Piese care nu sunt din placă: aparat (mat, albastru pastel), sticlă, oglindă, feronerie. */
+export function partMaterial(kind: 'appliance' | 'glass' | 'mirror' | 'hardware', variant: Variant): THREE.MeshStandardMaterial {
+  const key = `part:${kind}:${variant}`;
   let mat = matCache.get(key);
   if (mat) return mat;
-  if (!m || m.texture === 'metal') {
-    mat = new THREE.MeshStandardMaterial({ color: m?.color_hex ?? '#888', metalness: 0.6, roughness: 0.35 });
+  if (kind === 'glass') {
+    mat = new THREE.MeshPhysicalMaterial({ color: '#CFE3E8', roughness: 0.05, metalness: 0, transmission: 0.6, transparent: true, opacity: 0.38, depthWrite: false });
+  } else if (kind === 'mirror') {
+    mat = new THREE.MeshStandardMaterial({ color: '#E3E9EC', metalness: 1, roughness: 0.05 });
+  } else if (kind === 'hardware') {
+    mat = new THREE.MeshStandardMaterial({ color: '#3A3A38', metalness: 0.8, roughness: 0.3 });
   } else {
-    mat = new THREE.MeshStandardMaterial({ map: textureFor(m, vertical), roughness: m.texture === 'wood' ? 0.55 : 0.62 });
+    mat = new THREE.MeshStandardMaterial({ color: APPLIANCE_HEX, roughness: 0.9, metalness: 0 });
   }
+  applyVariant(mat, variant);
+  matCache.set(key, mat);
+  return mat;
+}
+
+function applyVariant(mat: THREE.MeshStandardMaterial, variant: Variant) {
   if (variant === 'selected') {
     mat.emissive = new THREE.Color('#23413A');
     mat.emissiveIntensity = 0.32;
@@ -97,6 +110,19 @@ export function meshMaterial(m: Material | undefined, vertical: boolean, variant
     mat.opacity = 0.12;
     mat.depthWrite = false;
   }
+}
+
+export function meshMaterial(m: Material | undefined, vertical: boolean, variant: Variant): THREE.MeshStandardMaterial {
+  const id = m?.id ?? 'unknown';
+  const key = `${id}:${vertical}:${variant}`;
+  let mat = matCache.get(key);
+  if (mat) return mat;
+  if (!m || m.texture === 'metal') {
+    mat = new THREE.MeshStandardMaterial({ color: m?.color_hex ?? '#888', metalness: 0.6, roughness: 0.35 });
+  } else {
+    mat = new THREE.MeshStandardMaterial({ map: textureFor(m, vertical), roughness: m.texture === 'wood' ? 0.55 : 0.62 });
+  }
+  applyVariant(mat, variant);
   matCache.set(key, mat);
   return mat;
 }

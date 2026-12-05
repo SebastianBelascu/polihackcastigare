@@ -1,7 +1,7 @@
 // Șabloanele de mobilier pentru dormitor (aceleași limite ca în backend: app/domain/templates.py).
 // Formularul din chat și inspectorul le folosesc ca să nu ofere valori pe care validarea le respinge.
 
-export type FurnitureKind = 'wardrobe' | 'bed' | 'nightstand' | 'dresser' | 'desk' | 'bookcase' | 'tv_unit';
+export type FurnitureKind = 'wardrobe' | 'bed' | 'nightstand' | 'dresser' | 'desk' | 'bookcase' | 'tv_unit' | 'kitchen';
 
 export interface Template {
   kind: FurnitureKind;
@@ -63,9 +63,17 @@ export const TEMPLATES: Record<FurnitureKind, Template> = {
     shelves: [0, 1], doors: [0, 4], drawers: [0, 0],
     defaults: { width_mm: 1600, height_mm: 500, depth_mm: 400, shelves: 1, doors: 2, drawers: 0 },
   }),
+  kitchen: t({
+    kind: 'kitchen', name: 'Bucătărie', article: 'o bucătărie',
+    limits: { width: [600, 6000], height: [2000, 2600], depth: [550, 620] },
+    shelves: [0, 0], doors: [0, 0], drawers: [0, 0],
+    defaults: { width_mm: 2400, height_mm: 2200, depth_mm: 600, shelves: 0, doors: 0, drawers: 0 },
+    hint: 'Un front pe un perete, din module: corpuri jos cu blat, coloană pentru frigider, corpuri suspendate. Are formularul ei.',
+  }),
 };
 
-export const KINDS = Object.keys(TEMPLATES) as FurnitureKind[];
+/** Piesele din formularul de mobilier; bucătăria are formularul ei (KitchenBrief). */
+export const KINDS = (Object.keys(TEMPLATES) as FurnitureKind[]).filter((k) => k !== 'kitchen');
 
 export const templateOf = (kind: string | null | undefined): Template => TEMPLATES[(kind as FurnitureKind) ?? 'wardrobe'] ?? TEMPLATES.wardrobe;
 

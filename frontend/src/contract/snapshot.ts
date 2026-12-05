@@ -108,7 +108,23 @@ export type ComponentType =
   | 'drawer_front'
   | 'plinth'
   | 'rail'
-  | 'handle';
+  | 'handle'
+  | 'mirror'
+  | 'appliance'
+  | 'leg'
+  | 'countertop';
+
+/** board = debitat din placă; appliance = aparatul clientului (doar loc rezervat, nu se taxează);
+ *  glass / mirror / hardware = cumpărate gata făcute, cu preț din catalog. */
+export type PartKind = 'board' | 'appliance' | 'glass' | 'mirror' | 'hardware';
+
+/** Finisaje alese pe corp: mâner, stil ușă, capăt rotunjit (id-uri din catalogul de accesorii). */
+export interface FurnitureOptions {
+  handle_id: string | null;
+  door_style: 'panel' | 'glass' | 'mirror';
+  door_accessory_id: string | null;
+  rounded_end: { side: 'left' | 'right'; radius_mm: number } | null;
+}
 
 /**
  * O piesă fizică. Conturul e local în planul XY, grosimea pe +Z;
@@ -122,7 +138,12 @@ export interface Component {
   thickness_mm: number;
   position_mm: Vec3;
   rotation_rad: Vec3;
+  /** gol ('') pentru piesele care nu sunt din placă */
   material_id: string;
+  kind?: PartKind;
+  catalog_ref?: string | null;
+  /** o rază pe colț, în ordinea conturului; 0 = colț drept */
+  corner_radii_mm?: number[];
 }
 
 export interface Furniture {
@@ -134,6 +155,7 @@ export interface Furniture {
   rotation_rad: Vec3;
   /** PROPUNERE: dimensiunile de gabarit, ca inspectorul să nu le deducă din piese. */
   dimensions_mm?: { width: number; height: number; depth: number };
+  options?: FurnitureOptions;
   components: Component[];
 }
 
@@ -203,7 +225,7 @@ export interface Version {
 export interface Material {
   id: string;
   name: string;
-  kind: 'board' | 'back' | 'metal';
+  kind: 'board' | 'back' | 'metal' | 'countertop';
   thickness_mm: number;
   color_hex: string;
   texture: 'wood' | 'flat' | 'metal';
@@ -382,4 +404,44 @@ export interface ApiErrorBody {
   message: string;
   issues?: ValidationIssue[];
   current_version_id?: string;
+}
+
+// ---------- catalog: tipuri de componente și accesorii (editate de admin în Atelier) ----------
+
+export type PartRole = 'leg' | 'door' | 'shelf' | 'side' | 'top' | 'back' | 'drawer_front' | 'plinth' | 'countertop' | 'appliance' | 'other';
+export type AccessoryCategory = 'handle' | 'glass_door' | 'glass_panel' | 'mirror' | 'other';
+
+export interface ComponentTypeRow {
+  id: string;
+  key: string;
+  name: string;
+  role: PartRole;
+  width_mm: number;
+  height_mm: number;
+  depth_mm: number;
+  material_id: string | null;
+  color_hex: string | null;
+  /** bani pe bucată; null = se face din placă, nu se cumpără */
+  price_minor: number | null;
+  currency: string;
+  active: boolean;
+}
+
+export interface AccessoryRow {
+  id: string;
+  name: string;
+  category: AccessoryCategory;
+  article_code: string;
+  manufacturer?: string;
+  /** bani pe bucată sau pe m² (vezi unit) */
+  price_minor: number;
+  currency: string;
+  unit: 'piece' | 'm2';
+  visual: { color?: string; opacity?: number; thickness_mm?: number; width_mm?: number; height_mm?: number; depth_mm?: number; metal?: boolean };
+  active: boolean;
+}
+
+export interface CatalogParts {
+  component_types: ComponentTypeRow[];
+  accessories: AccessoryRow[];
 }

@@ -278,6 +278,10 @@ input[type='range']::-moz-range-thumb { width: 22px; height: 22px; border: 0; bo
 .kind:hover { color: var(--text); }
 .kind.is-on { background: var(--text); color: #fff; }
 .kind:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* banda de module a bucătăriei: lățimile la scară, aparatele în albastru pastel */
+.kmods { display: flex; gap: 2px; height: 44px; border-radius: 8px; overflow: hidden; }
+.kmod { flex-basis: 0; min-width: 0; display: grid; place-items: center; padding: 0 4px; font-size: 11px; line-height: 1.15; text-align: center; color: var(--text-2); background: rgba(31, 31, 30, 0.07); overflow: hidden; }
+.kmod--fridge_tall, .kmod--oven_base, .kmod--hob_base, .kmod--dishwasher, .kmod--sink_base { background: #A9C8E8; color: #23384F; }
 .stepper { display: inline-flex; align-items: center; gap: 6px; padding: 4px; border-radius: 999px; background: var(--stone); }
 .stepper button { width: 32px; height: 32px; border: 0; border-radius: 50%; background: #fff; color: var(--text); font-size: 18px; line-height: 1; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); }
 .stepper button:disabled { background: none; box-shadow: none; color: var(--text-3); }
@@ -336,6 +340,21 @@ input[type='range']::-moz-range-thumb { width: 22px; height: 22px; border: 0; bo
 .dim line { stroke: var(--text-3); stroke-width: 14; }
 .dim__bg { fill: #fff; stroke: var(--line); stroke-width: 14; }
 .dim__text { font-size: 120px; text-anchor: middle; fill: var(--text); font-weight: 600; }
+.plan.is-editable .dim { cursor: pointer; }
+.dim.is-selected .dim__bg { fill: var(--accent); stroke: var(--accent); }
+.dim.is-selected .dim__text { fill: #fff; }
+.plan.is-invalid .plan__walls { stroke: #b4532a; }
+.plan__wallhit { stroke: transparent; stroke-width: 220; cursor: pointer; }
+.plan__wallhit:hover, .plan__wallhit.is-selected { stroke: rgba(35, 65, 58, 0.18); }
+.plan__corner { fill: #fff; stroke: var(--accent); stroke-width: 26; cursor: grab; touch-action: none; }
+.plan__corner:hover, .plan__corner.is-dragging { fill: var(--accent); cursor: grabbing; }
+.plan__add { cursor: pointer; }
+.plan__add circle { fill: #fff; stroke: var(--line); stroke-width: 16; }
+.plan__add path { stroke: var(--accent); stroke-width: 22; stroke-linecap: round; }
+.plan__add:hover circle { fill: var(--accent-soft); stroke: var(--accent); }
+.plan__angle { font-size: 110px; text-anchor: middle; fill: var(--accent); font-weight: 600; pointer-events: none; }
+.plan__angle.is-right { fill: var(--text-3); font-weight: 500; }
+.wall-edit { align-items: end; }
 
 .offer { display: grid; grid-template-columns: 1fr minmax(380px, 520px); gap: 28px; align-items: start; }
 .offer__visual { position: sticky; top: 96px; display: grid; gap: 14px; }
@@ -449,3 +468,17 @@ input[type='range']::-moz-range-thumb { width: 22px; height: 22px; border: 0; bo
   .drawer { top: 64px; right: 10px; bottom: 10px; width: calc(100% - 20px); }
   .popover { width: min(360px, calc(100vw - 20px)); }
 }
+
+/* catalog (atelier, admin) */
+.catalog { display: grid; gap: 16px; }
+.catalog__head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.catalog__form { display: grid; gap: 12px; }
+.catalog__form input[type="color"] { padding: 4px; height: 42px; }
+.catalog__table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.catalog__table th { text-align: left; font-weight: 500; color: var(--text-2); font-size: 12.5px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.catalog__table td { padding: 10px; border-bottom: 1px solid var(--line); }
+.catalog__table tbody tr { cursor: pointer; }
+.catalog__table tbody tr:hover { background: var(--stone); }
+.catalog__table tr.is-off td { color: var(--text-3); }
+.catalog__table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.catalog__swatch { display: inline-block; width: 18px; height: 18px; border-radius: 5px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12); vertical-align: middle; }

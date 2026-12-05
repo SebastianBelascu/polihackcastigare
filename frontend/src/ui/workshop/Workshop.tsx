@@ -4,11 +4,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AccessRequest, InventoryItem, Order, OrderStatus } from '../../contract/snapshot';
 import { api, capabilities, newKey, usingMock } from '../../api';
+import { session } from '../../api/session';
 import { useApp, logActivity, notify } from '../../state/store';
 import { handleError } from '../../state/actions';
 import { lei } from '../../lib/model';
 import { FurniturePreview } from '../../three/Viewer';
 import { downloadDocument } from '../../lib/download';
+import { CatalogPanel } from './Catalog';
 
 const STATUS: Record<OrderStatus, string> = {
   awaiting_payment: 'Așteaptă avansul',
@@ -38,7 +40,7 @@ export function Workshop() {
   const [requests, setRequests] = useState<AccessRequest[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
-  const [tab, setTab] = useState<'comenzi' | 'stoc' | 'cereri' | 'sistem'>('comenzi');
+  const [tab, setTab] = useState<'comenzi' | 'stoc' | 'cereri' | 'catalog' | 'sistem'>('comenzi');
   const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async () => {
@@ -85,9 +87,10 @@ export function Workshop() {
             ['comenzi', `Comenzi${orders.length ? ` (${orders.length})` : ''}`],
             ['cereri', `Cereri AI${pending.length ? ` (${pending.length})` : ''}`],
             ['stoc', 'Stoc plăci'],
+            ['catalog', 'Catalog'],
             ['sistem', 'Cum lucrează sistemul'],
           ] as const
-        ).filter(([id]) => id !== 'stoc' || capabilities.inventory).map(([id, label]) => (
+        ).filter(([id]) => (id !== 'stoc' || capabilities.inventory) && (id !== 'catalog' || (session.admin && !!api.adminCatalog))).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'is-on' : ''} onClick={() => setTab(id)}>
             {label}
           </button>
@@ -211,6 +214,7 @@ export function Workshop() {
         </section>
       )}
 
+      {tab === 'catalog' && <CatalogPanel />}
       {tab === 'sistem' && <SystemInfo />}
     </main>
   );
