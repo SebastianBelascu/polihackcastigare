@@ -29,7 +29,16 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:3000"]
     default_quota_tokens: int = Field(default=100000, ge=0)
     max_output_tokens: int = Field(default=2000, ge=128, le=16000)
-    max_agent_steps: int = Field(default=8, ge=1, le=20)
+    max_agent_steps: int = Field(default=12, ge=1, le=20)
+    # Outgoing e-mail (offers). Any SMTP relay: Gmail app password, Resend, Brevo, Mailgun...
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_security: str = "starttls"  # starttls | ssl | none
+    # Public address of the client app, linked from e-mails ("open the offer").
+    app_url: str = ""
 
 
 @lru_cache
@@ -57,7 +66,14 @@ def settings() -> Settings:
         cors_origins=json.loads(os.getenv("CORS_ORIGINS", '["http://localhost:3000"]')),
         default_quota_tokens=int(os.getenv("DEFAULT_QUOTA_TOKENS", "100000")),
         max_output_tokens=int(os.getenv("MAX_OUTPUT_TOKENS", "2000")),
-        max_agent_steps=int(os.getenv("MAX_AGENT_STEPS", "8")),
+        max_agent_steps=int(os.getenv("MAX_AGENT_STEPS", "12")),
+        smtp_host=os.getenv("SMTP_HOST", ""),
+        smtp_port=int(os.getenv("SMTP_PORT", "587")),
+        smtp_user=os.getenv("SMTP_USER", ""),
+        smtp_password=os.getenv("SMTP_PASSWORD", ""),
+        smtp_from=os.getenv("SMTP_FROM", ""),
+        smtp_security=os.getenv("SMTP_SECURITY", "starttls").lower(),
+        app_url=os.getenv("APP_URL", ""),
     )
 
 

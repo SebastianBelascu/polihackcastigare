@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database.session import now, session_dependency
-from app.domain.engines import calculate_price, derive_bom, nest
+from app.domain.engines import calculate_price, derive_bom, nest, rounded_corner_count
 from app.database.models import DesignCandidate, PriceEstimate, PricingAssessment, SupplierOffer
 from app.services.projects import candidate, commit, exact_version, materials_map, public_snapshot
 from app.domain.schemas import Mutation, Snapshot
@@ -36,13 +36,15 @@ def budget_alternatives(project_id: UUID, body: AlternativeInput,
     if original.requirements.mandatory_requirements:
         raise HTTPException(422, "Review mandatory requirements explicitly before proposing substitutions")
     estimate = db.scalar(select(PriceEstimate).where(PriceEstimate.version_id == version_id,
-                                                    PriceEstimate.status == "complete")
+                                                    PriceEstimate.status == "complete",
+                                                    PriceEstimate.variant_of.is_(None))
                          .order_by(PriceEstimate.created_at.desc()))
     if not estimate:
         raise HTTPException(422, "Calculate a complete estimate before comparing alternatives")
     assessment = db.get(PricingAssessment, estimate.assessment_id)
     mats = materials_map(db)
     offers = deepcopy(estimate.rates_snapshot)
+    parts = offers.pop("parts", [])  # bought parts do not change with the board material
     for offer in db.scalars(select(SupplierOffer).where(SupplierOffer.currency == estimate.currency,
                                                        SupplierOffer.unit == "sheet")
                             .order_by(SupplierOffer.price_minor)):
@@ -51,7 +53,8 @@ def budget_alternatives(project_id: UUID, body: AlternativeInput,
         if offer.material_id not in offers:
             offers[offer.material_id] = {"price_minor": offer.price_minor, "offer_id": offer.id}
     selected = {str(c) for c in body.selected_component_ids}
-    all_components = {str(c.id): c for f in original.furniture for c in f.components}
+    all_components = {str(c.id): c for f in original.furniture for c in f.components
+                      if c.kind == "board"}
     if not selected <= all_components.keys():
         raise HTTPException(409, "Selection is stale")
     results = []
@@ -84,7 +87,8 @@ def budget_alternatives(project_id: UUID, body: AlternativeInput,
         except ValueError:
             continue
         price = calculate_price(packed, offers, len(items), assessment.result,
-                                 estimate.pricing_rules_snapshot, version.snapshot["requirements"])
+                                 estimate.pricing_rules_snapshot, version.snapshot["requirements"],
+                                 parts, rounded_corner_count(changed))
         if price["total_minor"] is None or price["total_minor"] >= estimate.total_minor:
             continue
         amount = original.requirements.budget.amount_minor

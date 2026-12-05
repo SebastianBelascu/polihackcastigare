@@ -27,6 +27,9 @@ PART_RO = {"left": "Lateral stânga", "right": "Lateral dreapta", "bottom": "Baz
            "rail_right": "Lonjeron dreapta", "rail_center": "Lonjeron mijloc",
            "modesty": "Panou frontal"}
 
+DOOR_STYLE_RO = {"glass": "uși de sticlă", "mirror": "uși cu oglindă"}
+UNIT_RO = {"piece": "buc", "m2": "mp"}
+
 
 def material_name(materials: dict, material_id: str) -> str:
     m = materials.get(str(material_id))
@@ -68,13 +71,19 @@ def furniture_lines(snapshot: dict, materials: dict) -> list[dict]:
             if template[key][1]:
                 n = prm.get(key, 0)
                 cfg.append(f"{n} {one if n == 1 else many}")
+        if prm.get("door_style", "panel") != "panel" and prm.get("doors"):
+            cfg.append(DOOR_STYLE_RO.get(prm["door_style"], prm["door_style"]))
+        if prm.get("handle_id"):
+            cfg.append("mânere")
+        if prm.get("rounded_end"):
+            cfg.append(f"colț rotunjit R{prm['rounded_end']['radius_mm']:g} mm")
         cm = lambda v: f"{v / 10:g}".replace(".", ",")  # noqa: E731
         lines.append({
             "name": f.get("name") or template["name"],
             "size": f"{cm(prm['width_mm'])} × {cm(prm['height_mm'])} × {cm(prm['depth_mm'])} cm",
             "config": ", ".join(cfg) or "—",
             "material": material_name(materials, prm["material_id"]),
-            "panels": len(f.get("components", [])),
+            "panels": sum(1 for c in f.get("components", []) if c.get("kind", "board") == "board"),
         })
     return lines
 
@@ -116,7 +125,9 @@ def offer_pdf(quote, version, estimate, materials: dict, customer: dict) -> byte
     """Ofertă de preț: what the client sees before accepting online."""
     s = pdf.styles()
     seller = company()
-    lines = furniture_lines(version.snapshot, materials)
+    # The quote's own snapshot: an offer variant lists the body material it was priced in.
+    spec = quote.specifications_snapshot or version.snapshot
+    lines = furniture_lines(spec, materials)
     vat_rate = _vat_rate(estimate)
     deposit = (int((Decimal(quote.total_minor) * Decimal(_deposit_pct(estimate)) / 100)
                    .quantize(Decimal("1"))) if _deposit_pct(estimate) else 0)
@@ -125,7 +136,7 @@ def offer_pdf(quote, version, estimate, materials: dict, customer: dict) -> byte
                     [customer.get("name") or "Client", customer.get("email", "")]),
         Spacer(1, 12),
         p("Produse", s["h2"]), _products_table(lines), Spacer(1, 6),
-        p(f"{_services(version.snapshot)} Proiectul complet (versiunea {version.version_number}) "
+        p(f"{_services(spec)} Proiectul complet (versiunea {version.version_number}) "
           "rămâne disponibil în contul dumneavoastră, cu vizualizare 3D.", s["small"]),
         Spacer(1, 10), _totals(quote, seller, vat_rate), Spacer(1, 12),
         pdf.boxed([p("Cum accepți oferta", s["label"]), Spacer(1, 2),
@@ -138,6 +149,8 @@ def offer_pdf(quote, version, estimate, materials: dict, customer: dict) -> byte
                       [("Data", ro_date(quote.created_at)),
                        ("Valabilă până la", ro_date(quote.valid_until)),
                        ("Proiect", f"versiunea {version.version_number}"),
+                       *([("Varianta", quote.variant["label"])]
+                         if (quote.variant or {}).get("label") else []),
                        ("Monedă", quote.currency)], story)
 
 
@@ -171,8 +184,9 @@ def order_pdf(order, quote, version, estimate, materials: dict, client: dict,
                     "Client" + (" (persoană juridică)" if client.get("type") == "company" else ""),
                     client_lines(client)),
         Spacer(1, 12),
-        p("Produse comandate", s["h2"]), _products_table(furniture_lines(version.snapshot, materials)),
-        Spacer(1, 6), p(_services(version.snapshot), s["small"]),
+        p("Produse comandate", s["h2"]),
+        _products_table(furniture_lines(quote.specifications_snapshot or version.snapshot, materials)),
+        Spacer(1, 6), p(_services(quote.specifications_snapshot or version.snapshot), s["small"]),
         Spacer(1, 10), _totals(quote, seller, vat_rate), Spacer(1, 12),
     ]
     if order.deposit_required_minor:
@@ -200,7 +214,7 @@ def order_pdf(order, quote, version, estimate, materials: dict, client: dict,
 
 
 def production_report_pdf(order, version, items: list, materials: dict, client: dict,
-                          assessment: dict, blockers: list[str]) -> bytes:
+                          assessment: dict, blockers: list[str], parts: list | None = None) -> bytes:
     """Raport tehnic de producție (intern): pieces per furniture, blockers, operations."""
     s = pdf.styles()
     by_ref = {str(c["id"]): (f.get("name", "Corp"), c["name"])
@@ -212,6 +226,12 @@ def production_report_pdf(order, version, items: list, materials: dict, client: 
         rows.append([str(i), corp, part_name(key), material_name(materials, item.material_id),
                      f"{g['height_mm']:.0f}", f"{g['width_mm']:.0f}", f"{g['thickness_mm']:.0f}",
                      str(item.quantity)])
+    rounded = []
+    for item in items:
+        radii = item.specifications.get("corner_radii_mm") or []
+        if any(radii):
+            corp, key = by_ref.get(item.component_ref, ("—", item.specifications.get("name", "")))
+            rounded.append((corp, part_name(key), max(radii)))
     story = [
         pdf.parties("Comandă", [number("CMD", order.id, order.accepted_at),
                                 f"Versiunea proiectului: {version.version_number}",
@@ -231,9 +251,20 @@ def production_report_pdf(order, version, items: list, materials: dict, client: 
     story += [p(f"Lista de piese ({len(items)})", s["h2"]),
               pdf.table(rows, [9 * mm, 28 * mm, 40 * mm, 35 * mm, 18 * mm, 18 * mm, 14 * mm, 14 * mm],
                         numeric={4, 5, 6, 7}),
-              Spacer(1, 8),
-              p("Cotele sunt în mm (lungime = pe direcția fibrei unde materialul o cere). DXF-ul "
-                "conține contururile pieselor și nu este program CNC.", s["small"])]
+              Spacer(1, 8)]
+    if rounded:
+        story += [p("Colțuri rotunjite (frezare după debitare)", s["h2"])] + [
+            p(f"• {corp} — {name}: rază {radius:g} mm", s["body"]) for corp, name, radius in rounded]
+    if parts:
+        part_rows = [["Nr.", "Accesoriu", "UM", "Cantitate"]] + [
+            [str(i), line["name"], UNIT_RO.get(line["unit"], line["unit"]), _num(line["quantity"])]
+            for i, line in enumerate(parts, 1)]
+        story += [p("Accesorii de montat", s["h2"]),
+                  pdf.table(part_rows, [9 * mm, 110 * mm, 20 * mm, 25 * mm], numeric={3}),
+                  Spacer(1, 8)]
+    story += [p("Cotele sunt în mm (lungime = pe direcția fibrei unde materialul o cere). DXF-ul "
+                "este planul de debitare: fiecare placă, cu toate bucățile așezate cum au fost "
+                "nestate (coloana „Placa” din lista de debitare); nu este program CNC.", s["small"])]
     return pdf.render("Raport tehnic de producție", number("CMD", order.id, order.accepted_at),
                       [("Data", ro_date(datetime.now())), ("Piese", str(len(items))),
                        ("Corpuri", str(len(version.snapshot.get("furniture", [])))),
@@ -256,8 +287,28 @@ def _csv(header: list[str], rows: list[list]) -> bytes:
     return buffer.getvalue().encode("utf-8-sig")
 
 
-def cut_list_csv(order, version, items: list, materials: dict, client: dict) -> bytes:
-    """Lista de debitare: one row per panel, in the column order cutting services expect."""
+def sheet_numbers(nesting: dict | None) -> dict[str, list[str]]:
+    """BOM item id -> the sheet each of its instances is cut from, numbered per material
+    in plan order ("2/3" = second of three sheets of that material)."""
+    out: dict[str, list[str]] = {}
+    sheets = (nesting or {}).get("sheets") or []
+    totals: dict[str, int] = {}
+    for sheet in sheets:
+        totals[str(sheet["material_id"])] = totals.get(str(sheet["material_id"]), 0) + 1
+    seen: dict[str, int] = {}
+    for sheet in sheets:
+        material = str(sheet["material_id"])
+        seen[material] = seen.get(material, 0) + 1
+        for p in sorted(sheet.get("placements", []), key=lambda p: p.get("instance_number", 1)):
+            out.setdefault(str(p["bom_item_id"]), []).append(f"{seen[material]}/{totals[material]}")
+    return out
+
+
+def cut_list_csv(order, version, items: list, materials: dict, client: dict,
+                 nesting: dict | None = None) -> bytes:
+    """Lista de debitare: one row per panel, in the column order cutting services expect; the
+    last column names the plan sheet(s) each panel is cut from."""
+    on_sheet = sheet_numbers(nesting)
     by_ref = {str(c["id"]): (f.get("name", "Corp"), c["name"], c.get("edge_banding", []))
               for f in version.snapshot.get("furniture", []) for c in f["components"]}
     nr = number("CMD", order.id, order.accepted_at)
@@ -267,19 +318,24 @@ def cut_list_csv(order, version, items: list, materials: dict, client: dict) -> 
         corp, key, edges = by_ref.get(item.component_ref, ("—", item.specifications.get("name", ""), []))
         g = item.geometry
         m = materials.get(str(item.material_id), {})
+        radius = max((item.specifications or {}).get("corner_radii_mm") or [0])
         rows.append([i, nr, who, corp, part_name(key), item.component_ref[:8],
                      material_name(materials, item.material_id), m.get("name", ""),
                      _num(g["thickness_mm"]), _num(g["height_mm"]), _num(g["width_mm"]),
                      item.quantity, "da" if m.get("grain_required") else "nu",
-                     *(["da" if k in edges else "nu" for k in range(4)])])
+                     *(["da" if k in edges else "nu" for k in range(4)]),
+                     _num(radius) if radius else "",
+                     ", ".join(on_sheet.get(str(item.id), []))])
     return _csv(["Nr", "Comanda", "Client", "Corp", "Piesa", "Cod piesa", "Material",
                  "Cod material", "Grosime (mm)", "Lungime (mm)", "Latime (mm)", "Bucati",
-                 "Fibra", "Cant L1", "Cant L2", "Cant l1", "Cant l2"], rows)
+                 "Fibra", "Cant L1", "Cant L2", "Cant l1", "Cant l2", "Raza colt (mm)",
+                 "Placa"], rows)
 
 
 def bom_csv(order, sheets: list, materials: dict, offers: dict, suppliers: dict,
-            seller: Company | None = None) -> bytes:
-    """Lista de materiale: sheets to buy per material, priced from the supplier offers."""
+            seller: Company | None = None, parts: list | None = None) -> bytes:
+    """Lista de materiale: sheets to buy per material, priced from the supplier offers, then the
+    bought parts (handles, glass, mirrors, legs) at the prices frozen in the estimate."""
     seller = seller or company()
     nr = number("CMD", order.id, order.accepted_at)
     per_material: dict[str, dict] = {}
@@ -300,6 +356,15 @@ def bom_csv(order, sheets: list, materials: dict, offers: dict, suppliers: dict,
                      supplier.name if supplier else "", contact.get("cui", ""),
                      _num(unit / 100) if unit is not None else "",
                      _num(unit * entry["sheets"] / 100) if unit is not None else "", "RON"])
+    for line in parts or []:
+        unit_price, total = line.get("unit_price_minor"), line.get("total_minor")
+        area = line["area_m2"] if line["unit"] == "m2" else ""
+        rows.append([len(rows) + 1, nr, seller.display_name, seller.fiscal_code,
+                     line.get("article_code") or line["catalog_ref"][:8], line["name"], "",
+                     UNIT_RO.get(line["unit"], line["unit"]), _num(line["quantity"]),
+                     _num(area) if area != "" else "", "", "",
+                     _num(unit_price / 100) if unit_price is not None else "",
+                     _num(total / 100) if total is not None else "", "RON"])
     return _csv(["Nr", "Comanda", "Beneficiar", "CUI beneficiar", "Cod articol", "Denumire",
                  "Grosime (mm)", "UM", "Cantitate", "Suprafata (mp)", "Furnizor", "CUI furnizor",
                  "Pret unitar fara TVA", "Valoare fara TVA", "Moneda"], rows)

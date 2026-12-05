@@ -6,6 +6,7 @@ import time
 from typing import Any, TypedDict
 
 import httpx
+from a2a.client.errors import A2AClientHTTPError
 from a2a.client.transports.jsonrpc import JsonRpcTransport
 from a2a.types import (
     AgentCard, Message, MessageSendConfiguration, MessageSendParams, Part, Role as A2ARole,
@@ -123,6 +124,7 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
                 db.commit()
             deadline = time.monotonic() + AGENT_DEADLINE_S
             attempt = 0
+            poll_failures = 0  # consecutive failed status polls
             while True:
                 if task.status.state == TaskState.completed:
                     break
@@ -139,8 +141,14 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
                 attempt += 1
                 try:
                     task = await client.get_task(TaskQueryParams(id=task.id))
-                except httpx.TransportError as exc:
-                    raise AgentUnavailable(agent) from exc
+                    poll_failures = 0
+                except (httpx.TransportError, A2AClientHTTPError) as exc:
+                    # Polling is idempotent: a dropped keep-alive connection while the agent is
+                    # busy is retried; only a lasting outage stops the run.
+                    poll_failures += 1
+                    if poll_failures >= 6:
+                        raise AgentUnavailable(agent) from exc
+                    await asyncio.sleep(1)
             outputs = [part.root.data for artifact in task.artifacts or [] for part in artifact.parts
                        if hasattr(part.root, "data")]
             if len(outputs) != 1:

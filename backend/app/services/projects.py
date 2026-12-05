@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.database.session import now, uid
 from app.domain.engines import validate
+from app.domain.geometry import wall_frame
 from app.domain.templates import build, footprint
 from app.database.models import (
     AIQuota, ConstructionRule, DesignCandidate, Material, PriceEstimate, Project,
@@ -73,7 +74,8 @@ def candidate(db: Session, actor: Actor, project_id: str, base_version_id: str,
     if project.current_version_id != base_version_id:
         raise HTTPException(409, "Project changed; reload its authoritative snapshot")
     exact_version(db, project_id, base_version_id)
-    result = validate(snapshot, construction_rules(db), materials_map(db))
+    from app.services.catalog import catalog_lookup
+    result = validate(snapshot, construction_rules(db), materials_map(db), catalog_lookup(db))
     record = DesignCandidate(id=uid(), project_id=project_id, base_version_id=base_version_id,
                              proposed_snapshot=snapshot.model_dump(mode="json"),
                              status=result["status"], idempotency_key=key)
@@ -129,51 +131,93 @@ def commit(db: Session, actor: Actor, candidate_id: str, description: str,
     return version
 
 
-def free_position(snapshot: Snapshot, size: tuple[float, float, float]) -> tuple[float, float, float]:
-    """First spot along the back wall, then further into the room, that collides with nothing.
-    Falls back to the corner; validation then reports why it does not fit."""
+PLACEMENT_CODES = {"ROOM_BOUNDS", "DOOR_CLEARANCE", "COLLISION", "BLOCKS_DOOR", "COVERS_WINDOW",
+                   "NEGATIVE_POSITION"}
+
+
+def place_on_walls(db: Session, snapshot: Snapshot, furniture) -> None:
+    """Stand the piece with its back against a wall, front towards the room: the longest walls
+    first, sliding 50 mm at a time, first spot without collisions or blocked doors. Falls back to
+    the start of the longest wall; validation then reports why it does not fit."""
     room = snapshot.room
     if not room:
-        return (0, 0, 0)
-    w, _, d = size
-    boxes = []
-    for f in snapshot.furniture:
-        fw, _, fd = footprint(f)
-        x, _, z = f.position_mm
-        boxes.append((x, z, x + fw, z + fd))
-    step = 50
-    for z in range(0, int(room.depth_mm - d) + 1, step):
-        for x in range(0, int(room.width_mm - w) + 1, step):
-            if all(x + w <= bx0 or x >= bx1 or z + d <= bz0 or z >= bz1
-                   for bx0, bz0, bx1, bz1 in boxes):
-                return (float(x), 0.0, float(z))
-    return (0, 0, 0)
+        furniture.position_mm, furniture.rotation_rad = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+        return
+    width = footprint(furniture)[0]
+    walls = sorted(room.walls(), key=lambda w: -w.length)
+    rules, materials = construction_rules(db), materials_map(db)
+    for wall in walls:
+        for offset in range(0, int(wall.length - width) + 1, 50):
+            put_on_wall(furniture, wall, offset)
+            issues = validate(snapshot, rules, materials)["issues"]
+            if not any(i["severity"] == "error" and i["code"] in PLACEMENT_CODES
+                       and i["component_id"] == str(furniture.id) for i in issues):
+                return
+    put_on_wall(furniture, walls[0], 0)
+
+
+def put_on_wall(furniture, wall, offset: float) -> None:
+    position, rotation = wall_frame(wall, offset, footprint(furniture)[0])
+    furniture.position_mm, furniture.rotation_rad = position, (0.0, round(rotation, 6), 0.0)
+
+
+def wall_of(snapshot: Snapshot, wall_index: int):
+    if not snapshot.room:
+        raise HTTPException(422, "Confirm the room before placing furniture on a wall")
+    room_walls = snapshot.room.walls()
+    if not 0 <= wall_index < len(room_walls):
+        raise HTTPException(422, f"Wall {wall_index} does not exist; the room has {len(room_walls)} walls")
+    return room_walls[wall_index]
 
 
 def propose_add(db, actor, project_id, version_id, parameters, position, key,
-                furniture_type: str = "wardrobe"):
-    snapshot = Snapshot.model_validate(exact_version(db, project_id, version_id).snapshot)
+                furniture_type: str = "wardrobe", wall_index: int | None = None,
+                offset_mm: float | None = None, add_to_candidate_id: str | None = None):
+    """New furniture as a candidate. With ``add_to_candidate_id`` the piece is added to an earlier
+    valid candidate of the same base version, so several pieces are previewed and confirmed
+    together (a whole living room or bedroom in one proposal)."""
+    if add_to_candidate_id:
+        base = db.get(DesignCandidate, str(add_to_candidate_id))
+        if not base or base.project_id != project_id or base.base_version_id != version_id:
+            raise HTTPException(409, "Candidate to extend is not from this project version")
+        if base.status != "valid":
+            raise HTTPException(422, "Only a valid candidate can be extended; fix it first")
+        snapshot = Snapshot.model_validate(base.proposed_snapshot)
+    else:
+        snapshot = Snapshot.model_validate(exact_version(db, project_id, version_id).snapshot)
     # Deterministic ID makes replays produce the same physical furniture identifiers.
     from uuid import NAMESPACE_URL, uuid5
     furniture_id = str(uuid5(NAMESPACE_URL, f"{project_id}:{key}"))
     furniture = build(furniture_type, FurnitureParameters.model_validate(parameters), furniture_id)
-    furniture.position_mm = (tuple(float(v) for v in position) if position is not None
-                             else free_position(snapshot, footprint(furniture)))
     snapshot.furniture.append(furniture)
+    if position is not None:
+        furniture.position_mm = tuple(float(v) for v in position)
+    elif wall_index is not None:
+        put_on_wall(furniture, wall_of(snapshot, wall_index), offset_mm or 0)
+    else:
+        place_on_walls(db, snapshot, furniture)
     return candidate(db, actor, project_id, version_id, snapshot, key)
 
 
-def propose_move(db, actor, project_id, version_id, furniture_id: str, position, key):
-    """Candidate with one furniture moved; feasibility (room bounds, collisions, door clearance)
-    is checked by the normal validation of the candidate."""
+def propose_move(db, actor, project_id, version_id, furniture_id: str, position, key,
+                 rotation_y: float | None = None, wall_index: int | None = None,
+                 offset_mm: float | None = None):
+    """Candidate with one furniture moved (absolute position and optional turn, or a wall and an
+    offset along it); feasibility is checked by the normal validation of the candidate."""
     snapshot = Snapshot.model_validate(exact_version(db, project_id, version_id).snapshot)
     target = next((f for f in snapshot.furniture if str(f.id) == str(furniture_id)), None)
     if target is None:
         raise HTTPException(404, "Furniture not found in this project version")
-    new_position = tuple(float(v) for v in position)
-    if all(abs(a - b) < 0.5 for a, b in zip(new_position, target.position_mm)):
+    before = (tuple(target.position_mm), target.rotation_rad[1])
+    if wall_index is not None:
+        put_on_wall(target, wall_of(snapshot, wall_index), offset_mm or 0)
+    else:
+        target.position_mm = tuple(float(v) for v in position)
+        if rotation_y is not None:
+            target.rotation_rad = (0.0, float(rotation_y), 0.0)
+    after = (tuple(target.position_mm), target.rotation_rad[1])
+    if all(abs(a - b) < 0.5 for a, b in zip(after[0], before[0])) and abs(after[1] - before[1]) < 1e-4:
         raise HTTPException(422, "Furniture is already at this position; nothing to move")
-    target.position_mm = new_position
     return candidate(db, actor, project_id, version_id, snapshot, key)
 
 
@@ -192,11 +236,17 @@ def propose_edit(db, actor, project_id, version_id, component_ids, changes, key)
                 str(furniture.id), furniture.position_mm, furniture)
         elif changes.get("material_id"):
             from uuid import UUID
+            if any(c.kind != "board" for c in matching):
+                raise HTTPException(422, "Only boards take a sheet material; glass, mirrors, "
+                                         "handles and appliances come from the catalog")
             for component in matching:
                 component.material_id = UUID(changes["material_id"])
-        elif changes.get("position_mm") is not None:
+        elif changes.get("position_mm") is not None or changes.get("rotation_rad") is not None:
             # Component positions are local to the furniture: moving it moves every panel.
-            furniture.position_mm = tuple(float(v) for v in changes["position_mm"])
+            if changes.get("position_mm") is not None:
+                furniture.position_mm = tuple(float(v) for v in changes["position_mm"])
+            if changes.get("rotation_rad") is not None:
+                furniture.rotation_rad = tuple(float(v) for v in changes["rotation_rad"])
         else:
             raise HTTPException(422, "No supported change supplied")
     if targets != found or not targets:
@@ -207,7 +257,8 @@ def propose_edit(db, actor, project_id, version_id, component_ids, changes, key)
 def public_snapshot(db: Session, actor: Actor, project_id: str) -> dict:
     project = project_access(db, actor, project_id)
     version = exact_version(db, project_id, project.current_version_id)
-    estimate = db.scalar(select(PriceEstimate).where(PriceEstimate.version_id == version.id)
+    estimate = db.scalar(select(PriceEstimate).where(PriceEstimate.version_id == version.id,
+                                                    PriceEstimate.variant_of.is_(None))
                          .order_by(PriceEstimate.created_at.desc()))
     quota = db.scalar(select(AIQuota).where(AIQuota.project_id == project_id,
                                           AIQuota.user_id == project.user_id))

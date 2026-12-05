@@ -101,7 +101,7 @@ def add_furniture(project_id: UUID, body: AddFurniture, actor: Actor = AUTH, db:
     project_access(db, actor, str(project_id))
     record = propose_add(db, actor, str(project_id), str(body.expected_version_id),
                          body.parameters.model_dump(mode="json"), body.position_mm, body.idempotency_key,
-                         body.furniture_type)
+                         body.furniture_type, body.wall_index, body.offset_mm)
     return apply_candidate(db, actor, record, "Furniture added")
 
 
@@ -510,7 +510,8 @@ def export_orders(actor: Actor = AUTH, db: Session = DB):
         entries.append({"order": order, "quote": quote, "client": order.delivery_address,
                         "estimate": db.get(PriceEstimate, quote.estimate_id),
                         "products": [f"{line['name']} {line['size']}" for line in
-                                     furniture_lines(version.snapshot, materials)],
+                                     furniture_lines(quote.specifications_snapshot or version.snapshot,
+                                                     materials)],
                         "paid_minor": paid, "status": order.status})
     return Response(orders_csv(entries), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="comenzi.csv"'})
@@ -582,7 +583,8 @@ def commercial_review(assessment_id: UUID, body: ReviewInput, actor: Actor = AUT
 def estimates(project_id: UUID, actor: Actor = AUTH, db: Session = DB):
     project = project_access(db, actor, str(project_id))
     records = db.scalars(select(PriceEstimate).where(PriceEstimate.version_id.in_(
-        select(ProjectVersion.id).where(ProjectVersion.project_id == project.id)))
+        select(ProjectVersion.id).where(ProjectVersion.project_id == project.id)),
+        PriceEstimate.variant_of.is_(None))
         .order_by(PriceEstimate.created_at.desc())).all()
     return [{"id": e.id, "version_id": e.version_id, "status": e.status,
              "total_minor": e.total_minor, "subtotal_minor": e.subtotal_minor,

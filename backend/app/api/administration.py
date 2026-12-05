@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.database.session import session_dependency, uid
 from app.database.models import (
-    Accessory, AIAccessRequest, AIQuota, ConstructionRule, Inventory, LaborRate,
+    Accessory, AIAccessRequest, AIQuota, ComponentType, ConstructionRule, Inventory, LaborRate,
     MachineCapability, MachineRate, Material, MaterialRemnant, PriceEstimate,
     PricingAssessment, PricingRule, ProjectMember, ProjectVersion, Role, ShippingProvider,
     Supplier, SupplierOffer, User, UserRole,
@@ -27,7 +27,13 @@ RESOURCES = {
     "construction_rules": ConstructionRule, "pricing_rules": PricingRule,
     "machine_capabilities": MachineCapability, "labor_rates": LaborRate,
     "machine_rates": MachineRate, "shipping_providers": ShippingProvider,
+    "component_types": ComponentType,
 }
+# Rows an admin may edit in place (prices, names, visibility); the rest stay insert-only versions.
+EDITABLE = {"component_types", "accessories"}
+COMPONENT_ROLES = {"leg", "door", "shelf", "side", "top", "back", "drawer_front", "plinth",
+                   "countertop", "appliance", "other"}
+ACCESSORY_CATEGORIES = {"handle", "glass_door", "glass_panel", "mirror", "other"}
 
 
 def require_admin(actor):
@@ -47,13 +53,8 @@ def list_catalog(resource: str, actor: Actor = AUTH, db: Session = DB):
     return [serialize(row) for row in db.scalars(select(RESOURCES[resource]).limit(500))]
 
 
-@router.post("/admin/catalog/{resource}", status_code=201)
-def add_catalog(resource: str, body: dict, actor: Actor = AUTH, db: Session = DB):
-    require_admin(actor)
-    model = RESOURCES.get(resource)
-    if not model:
-        raise HTTPException(404, "Unknown catalog resource")
-    # Validate allowed fields/types instead of forwarding arbitrary JSON into ORM constructors.
+def catalog_values(model, body: dict, partial: bool = False) -> dict:
+    """Validate allowed fields/types instead of forwarding arbitrary JSON into ORM constructors."""
     fields = {}
     for column in model.__table__.columns:
         if column.primary_key or column.name in {"created_at", "updated_at", "approved_by"}:
@@ -61,8 +62,9 @@ def add_catalog(resource: str, body: dict, actor: Actor = AUTH, db: Session = DB
         annotation = UUID if column.foreign_keys else column.type.python_type
         if column.nullable:
             annotation = annotation | None
-        default = None if column.nullable or column.default is not None else ...
-        fields[column.key] = (annotation, default)
+        required = not (partial or column.nullable or column.default is not None
+                        or column.server_default is not None)
+        fields[column.key] = (annotation, ... if required else None)
     schema = create_model("CatalogInput", __config__=ConfigDict(extra="forbid"), **fields)
     try:
         values = schema.model_validate(body).model_dump(exclude_unset=True)
@@ -73,6 +75,50 @@ def add_catalog(resource: str, body: dict, actor: Actor = AUTH, db: Session = DB
             values[key] = str(value)
         if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) and value < 0:
             raise HTTPException(422, f"{key} cannot be negative")
+    return values
+
+
+def check_part(resource: str, values: dict) -> None:
+    if resource == "component_types":
+        if "role" in values and values["role"] not in COMPONENT_ROLES:
+            raise HTTPException(422, f"role must be one of {sorted(COMPONENT_ROLES)}")
+        if any(values.get(k) is not None and values[k] <= 0 for k in ("width_mm", "height_mm", "depth_mm")):
+            raise HTTPException(422, "Component dimensions must be positive")
+        color = values.get("color_hex")
+        if color and not (len(color) == 7 and color.startswith("#")
+                          and all(c in "0123456789abcdefABCDEF" for c in color[1:])):
+            raise HTTPException(422, "color_hex must look like #A9C8E8")
+    if resource == "accessories" and "category" in values \
+            and values["category"] not in ACCESSORY_CATEGORIES:
+        raise HTTPException(422, f"category must be one of {sorted(ACCESSORY_CATEGORIES)}")
+
+
+@router.patch("/admin/catalog/{resource}/{row_id}")
+def edit_catalog(resource: str, row_id: UUID, body: dict, actor: Actor = AUTH, db: Session = DB):
+    """Edit a component type or an accessory in place (price, name, size, active)."""
+    require_admin(actor)
+    if resource not in EDITABLE:
+        raise HTTPException(404, "This catalog resource is versioned; add a new row instead")
+    model = RESOURCES[resource]
+    row = db.get(model, str(row_id))
+    if not row:
+        raise HTTPException(404, "Catalog row not found")
+    values = catalog_values(model, body, partial=True)
+    check_part(resource, values)
+    for key, value in values.items():
+        setattr(row, key, value)
+    db.commit()
+    return serialize(row)
+
+
+@router.post("/admin/catalog/{resource}", status_code=201)
+def add_catalog(resource: str, body: dict, actor: Actor = AUTH, db: Session = DB):
+    require_admin(actor)
+    model = RESOURCES.get(resource)
+    if not model:
+        raise HTTPException(404, "Unknown catalog resource")
+    values = catalog_values(model, body)
+    check_part(resource, values)
     if resource == "construction_rules":
         # Check required validator keys and range consistency before activating a rule version.
         required = {"min_width_mm", "max_width_mm", "min_height_mm", "max_height_mm",
@@ -159,3 +205,20 @@ def access_requests(project_id: UUID, actor: Actor = AUTH, db: Session = DB):
     project_access(db, actor, str(project_id))
     return [serialize(row) for row in db.scalars(select(AIAccessRequest).join(
         AIQuota, AIQuota.id == AIAccessRequest.quota_id).where(AIQuota.project_id == str(project_id)))]
+
+
+def part_dict(row) -> dict:
+    out = serialize(row)
+    for key in ("width_mm", "height_mm", "depth_mm"):
+        if key in out and out[key] is not None:
+            out[key] = float(out[key])
+    return out
+
+
+@router.get("/catalog/parts")
+def catalog_parts(actor: Actor = AUTH, db: Session = DB):
+    """Active component types and accessories with their prices, for the editor and the agent."""
+    return {"component_types": [part_dict(r) for r in db.scalars(
+                select(ComponentType).where(ComponentType.active.is_(True)).order_by(ComponentType.role, ComponentType.name))],
+            "accessories": [part_dict(r) for r in db.scalars(
+                select(Accessory).where(Accessory.active.is_(True)).order_by(Accessory.category, Accessory.name))]}

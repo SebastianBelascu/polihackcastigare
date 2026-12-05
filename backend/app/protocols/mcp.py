@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from datetime import timedelta
 import hashlib
+from math import degrees, radians
 import json
 
 import jwt
@@ -25,7 +26,8 @@ from pydantic import Field
 from app.domain.schemas import (
     Contract, FurnitureParameters, FurnitureType, Requirements, Snapshot, TechnicalAssessment,
 )
-from app.domain.templates import template_specs
+from app.domain.templates import footprint, template_specs
+from app.services.catalog import catalog_parts_data
 from app.core.security import actor_from_db, project_access
 
 class ComponentChanges(Contract):
@@ -85,21 +87,41 @@ def get_project_state(execution_token: str) -> dict:
     """Read exact authorized design version, never an arbitrary latest snapshot."""
     with tool_context(execution_token, "get_project_state") as (db, actor, grant):
         version = exact_version(db, grant["project_id"], grant["version_id"])
-        return {"version_id": version.id, **version.snapshot,
-                "selected_component_ids": grant.get("selected_component_ids", [])}
+        state = {"version_id": version.id, **version.snapshot,
+                 "selected_component_ids": grant.get("selected_component_ids", [])}
+        snapshot = Snapshot.model_validate(version.snapshot)
+        if snapshot.room:
+            state["room_walls"] = room_walls(snapshot)
+        for f in state.get("furniture", []):
+            f["rotation_deg"] = round(degrees(f["rotation_rad"][1]), 1)
+        return state
+
+
+def room_walls(snapshot: Snapshot) -> list[dict]:
+    """Walls described for the agent: where they are, how long, which way they face, openings."""
+    out = []
+    for w in snapshot.room.walls():
+        out.append({"wall_index": w.index, "from_mm": [round(v) for v in w.a],
+                    "to_mm": [round(v) for v in w.b], "length_mm": round(w.length),
+                    "direction_deg": w.angle_deg,
+                    "openings": [o.model_dump() for o in snapshot.room.openings
+                                 if o.wall_index == w.index]})
+    return out
 
 
 @mcp.tool()
 def get_catalog(execution_token: str) -> dict:
-    """List configured materials, including compatible thickness and decor."""
+    """Catalog: materials (by UUID, with thickness and decor), component_types (legs, plinth,
+    worktop, appliance placeholders such as fridge/oven/hob with their standard sizes) and
+    accessories with prices (handles, glass doors and shelves, mirrors; unit 'piece' or 'm2')."""
     with tool_context(execution_token, "get_catalog") as (db, _, grant):
-        return materials_map(db)
+        return {"materials": materials_map(db), **catalog_parts_data(db)}
 
 
 @mcp.tool()
 def get_construction_rules(execution_token: str) -> dict:
     """Configured construction rules plus every supported furniture template (bed, nightstand,
-    dresser, desk, bookcase, TV unit, wardrobe): dimension limits, allowed shelves/doors/drawers
+    dresser, desk, bookcase, TV unit, wardrobe, kitchen): dimension limits, allowed shelves/doors/drawers
     and sensible defaults."""
     with tool_context(execution_token, "get_construction_rules") as (db, _, grant):
         rules = construction_rules(db)
@@ -109,19 +131,32 @@ def get_construction_rules(execution_token: str) -> dict:
 @mcp.tool()
 def propose_furniture(execution_token: str, parameters: FurnitureParameters,
                       furniture_type: FurnitureType = "wardrobe",
-                      position_mm: list[float] | None = None) -> dict:
+                      position_mm: list[float] | None = None,
+                      wall_index: int | None = None, offset_mm: float | None = None,
+                      add_to_candidate_id: str | None = None) -> dict:
     """Create and validate one new piece of furniture as a candidate; does not commit the design.
-    furniture_type: wardrobe, bed, nightstand, dresser, desk, bookcase or tv_unit (limits and
+    Several pieces in one proposal: pass the previous valid candidate_id as add_to_candidate_id;
+    the result contains every piece so far, return the last candidate_id.
+    furniture_type: wardrobe, bed, nightstand, dresser, desk, bookcase, tv_unit or kitchen (kitchen:
+    parameters.modules left to right, worktop_material_id; see templates -> kitchen note) (limits and
     allowed shelves/doors/drawers per type: get_construction_rules -> templates).
     Dimensions are in mm; material_id and back_material_id are material UUIDs from get_catalog.
-    Omit position_mm to place it automatically in the first free spot along the back wall."""
+    Optional finish from get_catalog accessories: handle_id (category handle) puts a handle on
+    every door and drawer; door_style 'glass' or 'mirror' with door_accessory_id (category
+    glass_door or mirror); rounded_end {side: left|right, radius_mm 50-300} rounds the front
+    corner of the top at the open end (nightstand, dresser, desk, bookcase, tv_unit).
+    Placement: give wall_index (from get_project_state -> room_walls) and optionally offset_mm
+    along that wall to stand it with its back on that wall, turned to face the room. Omit
+    position_mm and wall_index to place it automatically in the first free spot on a wall."""
     # Typed parameters give the model the exact schema; services keep receiving plain JSON.
     parameters = parameters.model_dump(mode="json")
     with tool_context(execution_token, "propose_furniture") as (db, actor, grant):
         record = propose_add(db, actor, grant["project_id"], grant["version_id"], parameters,
                              position_mm, operation_key(grant, "create", {
                                  "type": furniture_type, "parameters": parameters,
-                                 "position": position_mm}), furniture_type)
+                                 "position": position_mm, "wall": wall_index,
+                                 "offset": offset_mm, "on": add_to_candidate_id}),
+                             furniture_type, wall_index, offset_mm, add_to_candidate_id)
         result = {"candidate_id": record.id, "status": record.status}
         if record.status != "valid":
             validation = db.scalar(select(ValidationResult).where(
@@ -144,16 +179,25 @@ def propose_component_changes(execution_token: str, changes: ComponentChanges) -
 
 @mcp.tool()
 def propose_move(execution_token: str, furniture_id: UUID,
-                 position_mm: list[float] = Field(min_length=3, max_length=3)) -> dict:
-    """Move one piece of furniture to an absolute position; does not commit the design.
-    position_mm is [x, y, z] in mm, the furniture's back-left-bottom corner in the room frame:
-    x from the left wall along the room width, y = 0 on the floor, z from the back wall towards
-    the room (doors face +z). Read current positions and room size with get_project_state.
-    The candidate is validated (inside the room, no collisions, clearance in front of doors)."""
+                 position_mm: list[float] | None = Field(default=None, min_length=3, max_length=3),
+                 rotation_deg: float | None = None, wall_index: int | None = None,
+                 offset_mm: float | None = None) -> dict:
+    """Move (and optionally turn) one piece of furniture; does not commit the design.
+    Easiest: wall_index (get_project_state -> room_walls) plus offset_mm along that wall puts its
+    back on that wall, facing the room. Or give position_mm = [x, y, z] in mm, the furniture's
+    back-left-bottom corner in the room plan (y = 0 on the floor), and optionally rotation_deg,
+    the turn about the vertical axis through that corner (0 = front facing +z).
+    The candidate is validated (inside the room, no collisions, clearance in front of doors,
+    room doors and windows kept free)."""
+    if position_mm is None and wall_index is None:
+        raise ValueError("Give wall_index or position_mm")
     with tool_context(execution_token, "propose_move") as (db, actor, grant):
-        record = propose_move_candidate(db, actor, grant["project_id"], grant["version_id"],
-                                        str(furniture_id), position_mm, operation_key(grant, "move", {
-                                            "furniture_id": str(furniture_id), "position": position_mm}))
+        record = propose_move_candidate(
+            db, actor, grant["project_id"], grant["version_id"], str(furniture_id), position_mm,
+            operation_key(grant, "move", {"furniture_id": str(furniture_id), "position": position_mm,
+                                          "rotation": rotation_deg, "wall": wall_index,
+                                          "offset": offset_mm}),
+            radians(rotation_deg) if rotation_deg is not None else None, wall_index, offset_mm)
         result = {"candidate_id": record.id, "status": record.status}
         if record.status != "valid":
             # Give the agent what it needs to correct the position itself.
@@ -162,10 +206,10 @@ def propose_move(execution_token: str, furniture_id: UUID,
             validation = db.scalar(select(ValidationResult).where(ValidationResult.candidate_id == record.id))
             result["issues"] = validation.issues if validation else []
             if snapshot.room:
-                p = moved.parameters
-                result["allowed_range_mm"] = {
-                    "x": [0, snapshot.room.width_mm - p.width_mm],
-                    "z": [0, snapshot.room.depth_mm - p.depth_mm - 18]}
+                width = footprint(moved)[0]
+                # Free length on every wall: offset_mm may go from 0 to this value.
+                result["allowed_offset_mm"] = {w["wall_index"]: max(0, w["length_mm"] - round(width))
+                                               for w in room_walls(snapshot)}
         return result
 
 

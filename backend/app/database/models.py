@@ -227,6 +227,9 @@ class PriceEstimate(Identity, Created, Base):
     pricing_rules_snapshot: Mapped[dict] = mapped_column(Json)
     missing_costs: Mapped[list] = mapped_column(Json)
     status: Mapped[str]
+    # A body-material tier priced for the quote from another estimate's assessment: never the
+    # project's own estimate, only the price of one offer variant.
+    variant_of: Mapped[str | None] = mapped_column(ForeignKey("price_estimates.id"), index=True)
 
 
 class Quote(Identity, Created, Base):
@@ -242,6 +245,10 @@ class Quote(Identity, Created, Base):
     valid_until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     pdf_asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"))
     idempotency_key: Mapped[str | None] = mapped_column(unique=True)
+    # Offer variants of one quotation (same design, other body materials): group, label, swaps.
+    variant: Mapped[dict | None] = mapped_column(Json)
+    # Every attempt to e-mail the offer: recipient, time and outcome.
+    email_log: Mapped[list] = mapped_column(Json, default=list)
 
 
 class Order(Identity, Base):
@@ -406,17 +413,41 @@ class A2ATaskRecord(Base):
 
 
 class Accessory(Identity, Base):
+    """Ready-made, priced part fitted to furniture: handles, glass doors/shelves, mirrors."""
     __tablename__ = "accessories"
-    supplier_id: Mapped[str] = mapped_column(ForeignKey("suppliers.id"), index=True)
+    supplier_id: Mapped[str | None] = mapped_column(ForeignKey("suppliers.id"), index=True)
     manufacturer: Mapped[str]
     article_code: Mapped[str]
     name: Mapped[str]
+    category: Mapped[str] = mapped_column(default="other", server_default="other")
     price_minor: Mapped[int] = mapped_column(BigInteger)
     currency: Mapped[str] = mapped_column(default="RON")
-    specifications: Mapped[dict] = mapped_column(Json)
-    compatibility_rules: Mapped[dict] = mapped_column(Json)
-    drilling_template: Mapped[dict] = mapped_column(Json)
+    specifications: Mapped[dict] = mapped_column(Json, default=dict)
+    compatibility_rules: Mapped[dict] = mapped_column(Json, default=dict)
+    drilling_template: Mapped[dict] = mapped_column(Json, default=dict)
+    # How it is drawn: colour, opacity, thickness_mm, size (width/height/depth mm).
+    visual: Mapped[dict] = mapped_column(Json, default=dict, server_default="{}")
+    active: Mapped[bool] = mapped_column(default=True, server_default="true")
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ComponentType(Identity, Base):
+    """A named box the templates build furniture from: leg, plinth, countertop, or an appliance
+    placeholder (hob, oven, fridge) drawn in pastel blue to reserve its space."""
+    __tablename__ = "component_types"
+    __table_args__ = (CheckConstraint("price_minor IS NULL OR price_minor >= 0"),)
+    key: Mapped[str] = mapped_column(unique=True)
+    name: Mapped[str]
+    role: Mapped[str]
+    width_mm: Mapped[float] = mapped_column(Numeric)
+    height_mm: Mapped[float] = mapped_column(Numeric)
+    depth_mm: Mapped[float] = mapped_column(Numeric)
+    material_id: Mapped[str | None] = mapped_column(ForeignKey("materials.id"))
+    color_hex: Mapped[str | None]
+    price_minor: Mapped[int | None] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(default="RON")
+    properties: Mapped[dict] = mapped_column(Json, default=dict)
+    active: Mapped[bool] = mapped_column(default=True)
 
 
 class Inventory(Identity, Base):

@@ -53,6 +53,53 @@ Documentele actualului șablon sunt preliminare când lipsesc specificații de f
 
 Șabloane parametrice (`app/domain/templates.py`): dulap, pat (cotele cadrului = saltea + 36 mm), noptieră, comodă cu sertare, birou, bibliotecă, comodă TV. Fiecare are limite proprii de cote și de uși/sertare/polițe, validate în `engines.validate`. Agentul de design propune câte o piesă cu `propose_furniture(furniture_type=…)`; fără poziție, piesa se așază automat într-un loc liber din cameră.
 
+## Camere poligonale și rotire după perete
+
+Camera e un poligon simplu (`Room.outline_mm`, 3–40 colțuri, pereți la orice unghi) cu uși și ferestre pe pereți (`openings`). În frontend colțurile se trag, se adaugă sau se scot, iar formele prestabilite sunt dreptunghi, L, U, perete oblic și colț teșit. Mobila se rotește doar pe verticală. Validarea (`app/domain/geometry.py`) folosește amprente orientate:
+- `ROOM_BOUNDS`: și în camere concave;
+- `COLLISION`: SAT;
+- `DOOR_CLEARANCE`;
+- `BLOCKS_DOOR`;
+- `COVERS_WINDOW`.
+
+Cu `wall_index` + `offset_mm`, backendul pune piesa cu spatele pe perete, orientată spre cameră.
+
+## Bucătării
+
+Șablonul `kitchen` e un front pe un perete, construit din `parameters.modules`, de la stânga la dreapta:
+- corpuri jos: `base_doors`, `base_drawers`, `sink_base`, `dishwasher`, `oven_base`, `hob_base`; pot avea deasupra un corp suspendat sau hota;
+- coloane: `fridge_tall`, `tall_pantry`.
+
+Construcția include picioare din catalog, plintă și un blat continuu de 38 mm, tăiat în bucăți de cel mult 4 m.
+
+Aparatele clientului apar ca volume albastru pastel. Nu intră în debitare și nu se taxează. Reguli:
+- nișă de frigider ≥ 640 mm;
+- plită și cuptor pe module ≥ 600 mm;
+- mașina de spălat vase de 450 sau 600 mm, lângă chiuvetă (avertisment);
+- suma lățimilor = lățimea frontului.
+
+O bucătărie în L se face din două fronturi pe pereți alăturați. În chat, formularul `KitchenBrief` cere peretele, lungimea, aparatele și finisajele, iar frontendul calculează modulele.
+
+## Catalog de componente și accesorii
+
+Tabelul `component_types` conține picioare, plintă, blat și aparatele-placeholder. Tabelul `accessories` conține mânere, uși de sticlă, rafturi de sticlă și oglinzi, cu preț pe bucată sau pe mp.
+
+Adminul le editează din Atelier → Catalog (`POST`/`PATCH /admin/catalog/{resource}`). Oricine e autentificat le citește prin `GET /catalog/parts`, iar agentul prin `get_catalog`.
+
+Piesele au `kind`:
+- `board`: debitată, intră în BOM și nesting;
+- `appliance`: aparat, nu se taxează;
+- `glass`, `mirror`, `hardware`: cumpărate, cu `catalog_ref`.
+
+Prețul adaugă `accessories`, adică prețul din catalog înghețat în `rates_snapshot.parts`, și `rounded_corners` (`rounded_corner_minor` pe colț).
+
+Opțiunile pe corp sunt:
+- `handle_id`;
+- `door_style` (`glass`/`mirror`) cu `door_accessory_id`;
+- `rounded_end {side, radius_mm 50–300}` pentru colțul din față al blatului sau topului la capătul deschis.
+
+Lista de debitare are coloana „Raza colt (mm)”. DXF-ul desenează colțul ca arc (bulge). BOM-ul CSV și raportul de producție listează accesoriile.
+
 ## Documente comerciale
 
 - **Ofertă de preț (PDF)**: identitatea firmei (Legea 31/1990 art. 74), produsele, totalul, avansul și informațiile precontractuale (OUG 34/2014): fără drept de retragere pentru mobilă la comandă (art. 16 lit. c), garanția legală de 2 ani (OUG 140/2021), ANPC SAL și informarea GDPR.
