@@ -214,7 +214,8 @@ async def agent_endpoint(body: RunAgentInput, request: Request, actor: Actor = A
                 or prior.values.get("user_id") != actor.id
                 or str(props.expected_version_id) != prior.values.get("version_id")):
             raise HTTPException(409, "Resume interaction or version mismatch")
-        graph_input = Command(resume=entry.payload if entry.status == "resolved" else {"approved": False})
+        decision = entry.payload if entry.status == "resolved" else {"approved": False, "dismissed": True}
+        graph_input = Command(resume={entry.interrupt_id: decision})
         run_id = prior.values["run_id"]
     else:
         prior_run = db.get(WorkflowRun, prior.values.get("run_id")) if prior.values.get("run_id") else None
@@ -242,7 +243,8 @@ async def agent_endpoint(body: RunAgentInput, request: Request, actor: Actor = A
                        "run_id": run_id, "message": message, "action": props.action,
                        "order_id": str(props.order_id) if props.order_id else None,
                        "selected_component_ids": [str(x) for x in props.selected_component_ids],
-                       "candidate_id": None, "result": {}, "response": "", "approved": False,
+                       "candidate_id": None, "rejected_candidate_id": None, "result": {},
+                       "response": "", "approved": False,
                        "requested_action": "none"}
     # A lease prevents concurrent runs from racing on one LangGraph thread.
     acquired = db.execute(update(ChatThread).where(ChatThread.id == thread.id,
@@ -251,6 +253,11 @@ async def agent_endpoint(body: RunAgentInput, request: Request, actor: Actor = A
     if acquired.rowcount != 1:
         db.rollback()
         raise HTTPException(409, "Thread already has an active execution")
+    if body.resume:
+        current = await graph.aget_state(config)
+        if len(current.interrupts) != 1 or current.interrupts[0].id != entry.interrupt_id:
+            db.rollback()
+            raise HTTPException(409, "No matching suspended interaction")
     db.commit()
     thread_id, project_id = thread.id, thread.project_id
     initial_snapshot = public_snapshot(db, actor, project_id)

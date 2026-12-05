@@ -1,5 +1,6 @@
 """Environment-based configuration; credentials never become public application state."""
-
+import os
+import json
 from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -27,4 +28,24 @@ class Settings(BaseSettings):
 
 @lru_cache
 def settings() -> Settings:
-    return Settings()
+    return Settings(
+        database_url=os.getenv(
+            "DATABASE_URL", "postgresql+psycopg://postgres:postgres@localhost:5432/postgres"
+        ),
+        checkpoint_database_url=os.getenv(
+            "CHECKPOINT_DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/postgres"
+        ),
+        supabase_url=os.getenv("SUPABASE_URL", ""),
+        supabase_service_role_key=os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""),
+        supabase_storage_bucket=os.getenv("SUPABASE_STORAGE_BUCKET", "furniture-private"),
+        openai_api_key=os.getenv("OPENAI_API_KEY", ""),
+        design_model=os.getenv("DESIGN_MODEL", "gpt-4.1-mini"),
+        pricing_model=os.getenv("PRICING_MODEL", "gpt-4.1-mini"),
+        documentation_model=os.getenv("DOCUMENTATION_MODEL", "gpt-4.1-mini"),
+        service_token=os.getenv("SERVICE_TOKEN", ""),
+        agent_base_url=os.getenv("AGENT_BASE_URL", "http://127.0.0.1:8000"),
+        cors_origins=json.loads(os.getenv("CORS_ORIGINS", '["http://localhost:3000"]')),
+        default_quota_tokens=int(os.getenv("DEFAULT_QUOTA_TOKENS", "100000")),
+        max_output_tokens=int(os.getenv("MAX_OUTPUT_TOKENS", "2000")),
+        max_agent_steps=int(os.getenv("MAX_AGENT_STEPS", "8")),
+    )

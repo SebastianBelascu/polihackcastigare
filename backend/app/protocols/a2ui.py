@@ -12,7 +12,7 @@ def confirmation_surface(interrupt_id: str, message: str, version_id: str) -> li
         {"id": "message", "component": {"Text": {"text": {"literalString": message}}}},
     ]
     for action, label, approved in (("approve", "Confirmă modificarea", True),
-                                     ("reject", "Respinge", False)):
+                                     ("reject", "Cere altă propunere", False)):
         components.extend([
             {"id": action+"_label", "component": {"Text": {"text": {"literalString": label}}}},
             {"id": action, "component": {"Button": {

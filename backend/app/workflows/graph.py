@@ -38,14 +38,22 @@ class WorkflowState(TypedDict, total=False):
     prepared: dict
     agent_result: dict
     candidate_id: str | None
+    rejected_candidate_id: str | None
     approved: bool
     response: str
     result: dict[str, Any]
     requested_action: str
 
 
-async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
+def agent_execution_key(state: WorkflowState, agent: str) -> str:
     key = f"{state['run_id']}:{agent}"
+    if agent == "design" and (rejected_candidate_id := state.get("rejected_candidate_id")):
+        return f"{key}:{rejected_candidate_id}"
+    return key
+
+
+async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
+    key = agent_execution_key(state, agent)
     with SessionLocal() as db:
         prior = db.scalar(select(AgentRun).where(AgentRun.idempotency_key == key))
         if prior and prior.status == "completed":
@@ -135,16 +143,25 @@ def build_graph(checkpointer):
             history = db.scalars(select(ChatMessage).where(ChatMessage.thread_id == state["thread_id"])
                                  .order_by(ChatMessage.created_at.desc()).limit(20)).all()
             history = [{"role": m.role, "content": m.content} for m in reversed(history)]
-        result = DesignResult.model_validate(await call_agent(state, "design", {
+        payload = {
             "message": state["message"], "history": history,
-            "selected_component_ids": state.get("selected_component_ids", [])}))
+            "selected_component_ids": state.get("selected_component_ids", []),
+        }
+        if state.get("rejected_candidate_id"):
+            payload["revision"] = {
+                "rejected_proposal": state["response"],
+                "instructions": "The user declined the previous proposal. Offer a different design "
+                                "for the original request, or ask for clarification if needed.",
+            }
+        result = DesignResult.model_validate(await call_agent(state, "design", payload))
         if result.candidate_id:
             with SessionLocal() as db:
                 candidate = db.get(DesignCandidate, str(result.candidate_id))
                 if (not candidate or candidate.project_id != state["project_id"]
                         or candidate.base_version_id != state["version_id"]):
                     raise HTTPException(409, "Agent returned an unrelated candidate")
-                run = db.scalar(select(AgentRun).where(AgentRun.idempotency_key == f"{state['run_id']}:design"))
+                run = db.scalar(select(AgentRun).where(
+                    AgentRun.idempotency_key == agent_execution_key(state, "design")))
                 if not candidate.idempotency_key.startswith(run.id + ":"):
                     raise HTTPException(409, "Agent returned a candidate from another execution")
                 if candidate.status != "valid":
@@ -165,7 +182,12 @@ def build_graph(checkpointer):
                               "expected_version_id": state["version_id"], "message": state["response"]})
         if not isinstance(decision, dict) or type(decision.get("approved")) is not bool:
             raise ValueError("Resume must provide an explicit boolean approved field")
-        return {"approved": decision["approved"]}
+        if decision.get("dismissed") is True:
+            return {"approved": False, "rejected_candidate_id": None,
+                    "response": "Propunerea nu a fost aplicată."}
+        if decision["approved"]:
+            return {"approved": True, "rejected_candidate_id": None}
+        return {"approved": False, "rejected_candidate_id": state["candidate_id"]}
 
     def apply(state):
         if not state["approved"]:
@@ -222,7 +244,9 @@ def build_graph(checkpointer):
                                  "documentation": "documentation"})
     graph.add_conditional_edges("design", lambda s: "approve" if s.get("candidate_id")
                                 else "prepare" if s.get("requested_action") == "estimate" else END)
-    graph.add_edge("approve", "apply")
+    graph.add_conditional_edges("approve", lambda s: "apply" if s["approved"]
+                                else "design" if s.get("rejected_candidate_id") else END,
+                                ["apply", "design", END])
     graph.add_conditional_edges("apply", lambda s: "prepare" if s.get("approved")
                                 and s.get("requested_action") == "estimate" else END)
     graph.add_edge("prepare", "pricing")

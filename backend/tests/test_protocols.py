@@ -39,7 +39,8 @@ class ControlledOpenAI:
                 message = ChatCompletionMessage(role="assistant", tool_calls=[{
                     "id": uid(), "type": "function", "function": {"name": "get_project_state", "arguments": "{}"}}])
             elif self.step == 2:
-                params = {"width_mm": 900, "height_mm": 2000, "depth_mm": 550,
+                revision = json.loads(kwargs["messages"][1]["content"]).get("revision")
+                params = {"width_mm": 1000 if revision else 900, "height_mm": 2000, "depth_mm": 550,
                           "shelves": 3, "doors": 2, "material_id": catalog_id("pal_white"),
                           "back_material_id": catalog_id("hdf_back")}
                 message = ChatCompletionMessage(role="assistant", tool_calls=[{
@@ -174,6 +175,21 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
             interaction = snapshot["pending_interaction"]
             run_input["runId"] = uid()
             run_input["resume"] = [{"interruptId": interaction["id"], "status": "resolved",
+                                     "payload": {"approved": False}}]
+            revised = await client.post("/agent", json=run_input)
+            assert revised.status_code == 200, revised.text
+            events = sse_events(revised)
+            assert not [e for e in events if e["type"] == "RUN_ERROR"], events
+            assert any(e.get("name") == "workflow.stage" and e["value"]["stage"] == "design" for e in events)
+            snapshot = [e["snapshot"] for e in events if e["type"] == "STATE_SNAPSHOT"][-1]
+            assert snapshot["version_id"] == project["version_id"] and snapshot["furniture"] == []
+            replacement = snapshot["pending_interaction"]
+            assert replacement["id"] != interaction["id"]
+            assert replacement["candidate_id"] != interaction["candidate_id"]
+            assert (await client.post("/agent", json=run_input)).status_code == 409
+
+            run_input["runId"] = uid()
+            run_input["resume"] = [{"interruptId": replacement["id"], "status": "resolved",
                                      "payload": {"approved": True}}]
             resumed = await client.post("/agent", json=run_input)
             events = sse_events(resumed)
@@ -219,7 +235,7 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
             assert review.status_code == 422  # Missing manufacturing specs cannot be approved away.
         with session_factory() as db:
             runs = db.scalars(select(AgentRun)).all()
-            assert len(runs) == 3 and all(r.status == "completed" for r in runs)
+            assert len(runs) == 4 and all(r.status == "completed" for r in runs)
             assert all(r.a2a_task_id for r in runs)
             assert len(db.scalars(select(ProjectVersion)).all()) == 2
             assert db.scalars(select(AgentEvent).where(AgentEvent.protocol == "MCP")).all()
