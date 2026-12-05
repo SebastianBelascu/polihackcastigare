@@ -17,8 +17,19 @@ from app.database.models import AgentEvent, AgentRun, DesignCandidate, Validatio
 from app.services.projects import (
     candidate, construction_rules, exact_version, materials_map, propose_add, propose_edit,
 )
-from app.domain.schemas import Requirements, Snapshot
+from uuid import UUID
+
+from pydantic import Field
+
+from app.domain.schemas import Contract, Requirements, Snapshot, TechnicalAssessment, WardrobeParameters
 from app.core.security import actor_from_db, project_access
+
+class ComponentChanges(Contract):
+    """Exactly one change: a catalog material for the selected components, or new parent parameters."""
+    material_id: UUID | None = Field(default=None, description="Material UUID from get_catalog")
+    furniture_parameters: WardrobeParameters | None = Field(
+        default=None, description="Complete new wardrobe parameters (mm, material UUIDs from get_catalog)")
+
 
 mcp = FastMCP("Furniture domain tools", stateless_http=True, json_response=True,
               streamable_http_path="/")
@@ -88,9 +99,12 @@ def get_construction_rules(execution_token: str) -> dict:
 
 
 @mcp.tool()
-def propose_furniture(execution_token: str, parameters: dict,
+def propose_furniture(execution_token: str, parameters: WardrobeParameters,
                       position_mm: list[float] | None = None) -> dict:
-    """Create and validate a wardrobe candidate; does not commit the design."""
+    """Create and validate a wardrobe candidate; does not commit the design.
+    Dimensions are in mm; material_id and back_material_id are material UUIDs from get_catalog."""
+    # Typed parameters give the model the exact schema; services keep receiving plain JSON.
+    parameters = parameters.model_dump(mode="json")
     with tool_context(execution_token, "propose_furniture") as (db, actor, grant):
         record = propose_add(db, actor, grant["project_id"], grant["version_id"], parameters,
                              position_mm or [0, 0, 0], operation_key(grant, "create", {
@@ -99,8 +113,9 @@ def propose_furniture(execution_token: str, parameters: dict,
 
 
 @mcp.tool()
-def propose_component_changes(execution_token: str, changes: dict) -> dict:
+def propose_component_changes(execution_token: str, changes: ComponentChanges) -> dict:
     """Change only explicitly selected components, or regenerate their parent parameters."""
+    changes = changes.model_dump(mode="json", exclude_none=True)
     with tool_context(execution_token, "propose_component_changes") as (db, actor, grant):
         record = propose_edit(db, actor, grant["project_id"], grant["version_id"],
                               grant.get("selected_component_ids", []), changes,
@@ -115,8 +130,9 @@ def operation_key(grant, action, payload):
 
 
 @mcp.tool()
-def propose_requirements(execution_token: str, requirements: dict) -> dict:
+def propose_requirements(execution_token: str, requirements: Requirements) -> dict:
     """Persist a candidate for confirmed requirements/budget; user approval is still required."""
+    requirements = requirements.model_dump(mode="json")
     with tool_context(execution_token, "propose_requirements") as (db, actor, grant):
         snapshot = Snapshot.model_validate(exact_version(db, grant["project_id"], grant["version_id"]).snapshot)
         snapshot.requirements = Requirements.model_validate(requirements)
@@ -179,10 +195,9 @@ def get_approved_project(execution_token: str) -> dict:
 
 
 @mcp.tool()
-async def generate_document_package(execution_token: str, assessment: dict) -> dict:
-    """Generate real preliminary CSV, DXF and PDF files for the accepted version."""
-    from app.domain.schemas import TechnicalAssessment
-    assessment = TechnicalAssessment.model_validate(assessment)
+async def generate_document_package(execution_token: str, assessment: TechnicalAssessment) -> dict:
+    """Generate real preliminary CSV, DXF and PDF files for the accepted version.
+    Call it once, after get_approved_project, with your structured technical assessment."""
     with tool_context(execution_token, "generate_document_package") as (db, actor, grant):
         package = await generate_package(db, actor, grant["order_id"], assessment.model_dump())
         return {"package_id": package.id, "status": package.status, **package.manifest}

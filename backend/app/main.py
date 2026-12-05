@@ -7,6 +7,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 from sqlalchemy.exc import IntegrityError
 
 from app.agents.executors import mount_agents
@@ -23,7 +25,15 @@ from app.api.alternatives import router as alternatives_router
 @asynccontextmanager
 async def lifespan(app):
     # Migrations/checkpointer setup run explicitly as deployment commands, not on each worker.
-    async with AsyncPostgresSaver.from_conn_string(settings().checkpoint_database_url) as saver:
+    # A pool, not one connection: hosted Postgres (Supabase pooler) drops idle connections, and a
+    # single dropped connection would fail every agent run until restart. check= tests each
+    # connection before handing it out and replaces a dead one.
+    async with AsyncConnectionPool(
+        settings().checkpoint_database_url, min_size=1, max_size=5, open=False,
+        check=AsyncConnectionPool.check_connection, max_idle=120,
+        kwargs={"autocommit": True, "prepare_threshold": None, "row_factory": dict_row},
+    ) as pool:
+        saver = AsyncPostgresSaver(pool)
         app.state.graph = build_graph(saver)
         async with mcp.session_manager.run():
             yield

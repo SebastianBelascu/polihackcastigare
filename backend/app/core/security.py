@@ -43,7 +43,10 @@ def current_actor(credentials: HTTPAuthorizationCredentials = Depends(bearer),
         claims = jwt.decode(credentials.credentials, key.key, algorithms=["ES256", "RS256"],
                             audience="authenticated",
                             issuer=settings().supabase_url.rstrip("/") + "/auth/v1",
-                            options={"require": ["exp", "sub", "iss", "aud"]})
+                            options={"require": ["exp", "sub", "iss", "aud"]},
+                            # tolerate small clock skew with Supabase Auth: a freshly issued token
+                            # otherwise fails as "not yet valid (iat)" on a host whose clock lags.
+                            leeway=30)
         user_id = str(UUID(claims["sub"]))
     except (jwt.PyJWTError, ValueError, KeyError) as exc:
         raise HTTPException(401, "Invalid or expired access token") from exc

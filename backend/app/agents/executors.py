@@ -40,6 +40,10 @@ project state and construction rules with tools. Assess the exact BOM and nestin
 Quantities, rates and standard operations are deterministic; estimate only exceptional labor.
 Do not invent historical evidence, operation counts or prices. For standard work exceptional
 labor may be empty; missing specifications must be explicit, not treated as zero.
+missing_data blocks the quote total: list only a concrete fact without which a supplied cost
+line cannot be computed. A standard parametric wardrobe whose BOM, materials, rates and
+allowances are supplied has no missing data; general remarks about finishes, fittings or
+installation belong in assumptions or recommendations, not in missing_data.
 Return JSON matching the provided schema. Evidence must reference actual supplied facts.
 Never change geometry or approve quotes. Recommendations must be feasible and specific.""",
     "documentation_execution": """You are the technical documentation agent. Use get_approved_project
