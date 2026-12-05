@@ -3,10 +3,11 @@
 import { useEffect } from 'react';
 import type { OrderStatus } from '../../contract/snapshot';
 import { useApp } from '../../state/store';
-import { payDemo, reloadOrder } from '../../state/actions';
+import { payDemo, reloadOrder, retryDocumentation } from '../../state/actions';
 import { lei } from '../../lib/model';
 import { usingMock } from '../../api';
 import { FurniturePreview } from '../../three/Viewer';
+import { downloadDocument } from '../../lib/download';
 
 const TIMELINE: { id: OrderStatus; label: string; hint: string }[] = [
   { id: 'awaiting_payment', label: 'Comandă trimisă', hint: 'Așteptăm avansul.' },
@@ -18,32 +19,44 @@ const TIMELINE: { id: OrderStatus; label: string; hint: string }[] = [
   { id: 'delivered', label: 'Livrat', hint: '' },
 ];
 
+// pe backendul real avansul îl confirmă atelierul înainte de producție, nu e un pas înaintea documentației
+const STEPS = usingMock ? TIMELINE : TIMELINE.filter((t) => t.id !== 'paid');
+
 export function OrderStep() {
   const order = useApp((s) => s.order);
   const busy = useApp((s) => s.busy);
   const messages = useApp((s) => s.messages);
+  // des cât lucrează agentul tehnic, rar în rest (atelierul schimbă statusul din altă sesiune)
+  const fast = busy || order?.documentation.status === 'running';
 
   useEffect(() => {
-    const t = window.setInterval(() => void reloadOrder(), 4000);
+    const t = window.setInterval(() => void reloadOrder(), fast ? 4000 : 15000);
     return () => clearInterval(t);
-  }, []);
+  }, [fast]);
 
   if (!order) return <main className="page">Se încarcă comanda…</main>;
-  const idx = TIMELINE.findIndex((t) => t.id === order.status);
+  const idx = STEPS.findIndex((t) => t.id === order.status);
+  const docs = order.documentation.status;
+  const canRetryDocs = !usingMock && !busy && order.status === 'documentation' && (docs === 'failed' || docs === 'not_started');
   const last = [...messages].reverse().find((m) => m.role === 'assistant' && m.text && !m.surfaceId);
 
   return (
     <main className="page order">
       <section className="card order__main">
         <header>
-          <h1>Comanda {order.id}</h1>
+          <h1>Comanda #{order.id.slice(0, 8)}</h1>
           <p className="muted small">
-            {order.title} · {lei(order.total_minor)} · {order.client.name}, {order.client.city}
+            {order.title} · {lei(order.total_minor)} · {order.client.company_name || order.client.name}, {order.client.city}
           </p>
+          {order.confirmation && (
+            <button type="button" className="btn btn-quiet btn-sm" onClick={() => void downloadDocument(order.confirmation!)}>
+              Descarcă confirmarea comenzii (PDF)
+            </button>
+          )}
         </header>
 
         <ol className="timeline">
-          {TIMELINE.map((t, i) => (
+          {STEPS.map((t, i) => (
             <li key={t.id} className={i < idx ? 'is-done' : i === idx ? 'is-now' : ''}>
               <i aria-hidden />
               <div>
@@ -72,7 +85,19 @@ export function OrderStep() {
           <p className="callout small">Avansul se plătește prin transfer bancar. Atelierul îl confirmă înainte să pornească producția.</p>
         )}
 
-        {order.documentation.status !== 'not_started' && (
+        {canRetryDocs && (
+          <div className="callout">
+            <p>
+              <b>{docs === 'failed' ? 'Documentația n-a putut fi generată' : 'Documentația n-a pornit încă'}</b>
+            </p>
+            <p className="small muted">{docs === 'failed' ? 'Agentul tehnic s-a oprit înainte să salveze documentele. Comanda rămâne valabilă; poți porni din nou.' : 'Agentul tehnic pregătește lista de piese, debitarea și desenele.'}</p>
+            <button type="button" className="btn btn-primary" onClick={() => void retryDocumentation()}>
+              {docs === 'failed' ? 'Încearcă din nou' : 'Generează documentația'}
+            </button>
+          </div>
+        )}
+
+        {docs !== 'not_started' && docs !== 'failed' && (
           <div className="docs">
             <h4>Documentația</h4>
             <p className="small">

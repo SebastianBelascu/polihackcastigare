@@ -8,7 +8,7 @@
 // Dacă backendul trimite mesaje A2UI oficiale, se traduc în tipurile de mai jos
 // într-un singur loc: src/api/a2uiAdapter.ts.
 
-import type { MoneyMinor, Quote, RoomGeometry, ValidationIssue, Version } from './snapshot';
+import type { Furniture, MoneyMinor, Quote, RoomGeometry, ValidationIssue, Version } from './snapshot';
 import type { AgentId } from './agui';
 
 export type A2UICatalogName =
@@ -101,6 +101,8 @@ export interface ConfirmationDialogProps {
   message: string;
   changes: string[];
   candidate_id: string;
+  /** corpurile noi sau schimbate, așa cum ar arăta după confirmare (miniatura 3D din card) */
+  preview?: Furniture[];
 }
 // acțiuni: confirm { candidate_id } · cancel { candidate_id }
 
@@ -124,6 +126,13 @@ export interface QuoteSummaryProps {
 /** Datele unui dulap nou, cerute ca formular în loc de întrebări în chat. Cotele în mm. */
 export interface WardrobeBriefProps {
   note?: string;
+  /** Tipul de mobilier (wardrobe, bed, nightstand, dresser, desk, bookcase, tv_unit); implicit dulap. */
+  type?: string;
+  /** Tipurile dintre care alege clientul; lipsă = toate șabloanele. */
+  kinds?: string[];
+  /** Cotele camerei, ca sliderele să nu treacă de pereți. */
+  room?: { width_mm: number; height_mm: number; depth_mm: number } | null;
+  drawers?: number;
   width_mm: number;
   height_mm: number;
   depth_mm: number;
@@ -137,7 +146,7 @@ export interface WardrobeBriefProps {
   door_choices?: number[];
   max_shelves?: number;
 }
-// acțiuni: submit_brief { width_mm, height_mm, depth_mm, doors, shelves, material_id, back_material_id } · skip {}
+// acțiuni: submit_brief { type, width_mm, height_mm, depth_mm, doors, drawers, shelves, material_id, back_material_id } · skip {}
 
 export interface ComponentRefProps {
   component_ids: string[];

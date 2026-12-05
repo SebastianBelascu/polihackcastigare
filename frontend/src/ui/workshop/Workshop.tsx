@@ -2,12 +2,13 @@
 // Deciziile cu efect real (aprovizionare, aprobare tehnică, producție) sunt mereu ale unui om.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { AccessRequest, InventoryItem, Order, OrderDocument, OrderStatus } from '../../contract/snapshot';
+import type { AccessRequest, InventoryItem, Order, OrderStatus } from '../../contract/snapshot';
 import { api, capabilities, newKey, usingMock } from '../../api';
 import { useApp, logActivity, notify } from '../../state/store';
 import { handleError } from '../../state/actions';
 import { lei } from '../../lib/model';
 import { FurniturePreview } from '../../three/Viewer';
+import { downloadDocument } from '../../lib/download';
 
 const STATUS: Record<OrderStatus, string> = {
   awaiting_payment: 'Așteaptă avansul',
@@ -62,6 +63,19 @@ export function Workshop() {
   const pending = requests.filter((r) => r.status === 'pending');
   const replace = (o: Order) => setOrders((list) => list.map((x) => (x.id === o.id ? o : x)));
   const name = (id: string) => materials[id]?.name ?? id;
+  const exportOrders = async () => {
+    try {
+      const blob = await api.exportOrdersCsv!();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `comenzi-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (e) {
+      handleError(e, 'Exportul nu s-a descărcat.');
+    }
+  };
 
   return (
     <main className="shop">
@@ -85,17 +99,24 @@ export function Workshop() {
           <OrderDetail order={open} onBack={() => setOpenId(null)} onChange={replace} name={name} />
         ) : (
           <section className="shop__list">
+            {api.exportOrdersCsv && orders.length > 0 && (
+              <div className="shop__actions">
+                <button type="button" className="btn btn-quiet btn-sm" onClick={() => void exportOrders()}>
+                  Export comenzi pentru contabilitate (CSV)
+                </button>
+              </div>
+            )}
             {!loaded && <p className="muted">Se încarcă…</p>}
             {loaded && !orders.length && <p className="muted">Nicio comandă încă. Acceptă o ofertă ca client și apare aici.</p>}
             {orders.map((o) => {
-              const blocking = o.documentation.blockers.filter((b) => b.severity === 'blocking').length;
+              const blocking = o.documentation.blockers.filter((b) => b.severity === 'blocking' && !b.resolved).length;
               return (
                 <button key={o.id} type="button" className="order-row" onClick={() => setOpenId(o.id)}>
                   <span className="order-row__id">{shortId(o.id)}</span>
                   <span className="order-row__main">
                     <b>{o.title}</b>
                     <span className="muted">
-                      {o.client.name}, {o.client.city}
+                      {o.client.company_name ? `${o.client.company_name} (CUI ${o.client.cui})` : o.client.name}, {o.client.city}
                     </span>
                   </span>
                   <span className={`status status--${o.status}`}>{STATUS[o.status]}</span>
@@ -227,6 +248,88 @@ function RecordPayment({ order: o, working, act }: { order: Order; working: bool
   );
 }
 
+// ---------- blocajele de fabricație, verificate de tehnician (doar backendul real) ----------
+
+const NOTE_MIN = 10;
+
+function Blockers({ order: o, working, act }: { order: Order; working: boolean; act: (label: string, fn: () => Promise<Order>, ok?: string) => Promise<void> }) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const [note, setNote] = useState('');
+  const editable = o.status === 'technical_review';
+  const blocking = o.documentation.blockers.filter((b) => b.severity === 'blocking');
+  const left = blocking.filter((b) => !b.resolved).length;
+
+  const save = async (source: string) => {
+    await act('POST /blockers/resolve', () => api.resolveBlocker!(o.id, { blocker: source, note: note.trim() }), 'Blocajul e marcat ca verificat.');
+    setEditing(null);
+    setNote('');
+  };
+
+  return (
+    <>
+      {blocking.length > 0 && (
+        <p className="small muted">
+          {left ? `Agentul nu poate garanta ${left === 1 ? 'un lucru' : `${left} lucruri`}. Verifică-le în atelier și notează ce ai stabilit; aprobarea se deblochează după ultimul.` : 'Toate blocajele au fost verificate. Poți aproba tehnic.'}
+        </p>
+      )}
+      <ul className="blockers">
+        {o.documentation.blockers.map((b) => {
+          const key = b.source ?? b.message;
+          const open = editing === key;
+          return (
+            <li key={key} className={b.resolved ? 'is-resolved' : b.severity === 'blocking' ? 'is-error' : 'is-warn'}>
+              <p className="blockers__msg">{b.message}</p>
+              {b.resolved ? (
+                <p className="blockers__note">
+                  <span className="pill pill-ok">verificat</span> {b.resolved.note}
+                  <span className="muted small"> · {new Date(b.resolved.at).toLocaleString('ro-RO', { dateStyle: 'short', timeStyle: 'short' })}</span>
+                </p>
+              ) : b.severity === 'blocking' && editable && b.source ? (
+                open ? (
+                  <div className="blockers__form">
+                    <label className="field">
+                      <span>Ce ai verificat sau stabilit?</span>
+                      <textarea
+                        rows={3}
+                        value={note}
+                        autoFocus
+                        maxLength={2000}
+                        placeholder="ex. Balamale cu cupă de 35 mm la 22 mm de margine; toleranță îmbinări ±0,5 mm."
+                        onChange={(e) => setNote(e.target.value)}
+                      />
+                    </label>
+                    <div className="row-gap">
+                      <button type="button" className="btn btn-primary" disabled={working || note.trim().length < NOTE_MIN} onClick={() => void save(b.source!)}>
+                        Marchează verificat
+                      </button>
+                      <button type="button" className="btn btn-quiet" disabled={working} onClick={() => setEditing(null)}>
+                        Renunță
+                      </button>
+                    </div>
+                    {note.trim().length < NOTE_MIN && <p className="small muted">Scrie cel puțin {NOTE_MIN} caractere; nota rămâne la dosarul comenzii.</p>}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-sm"
+                    disabled={working}
+                    onClick={() => {
+                      setEditing(key);
+                      setNote('');
+                    }}
+                  >
+                    Am verificat
+                  </button>
+                )
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}
+
 // ---------- detaliul comenzii ----------
 
 function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBack: () => void; onChange: (o: Order) => void; name: (id: string) => string }) {
@@ -246,9 +349,13 @@ function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBac
 
   const shortage = o.materials.some((m) => m.missing > 0);
   const docsReady = o.documentation.status === 'preliminary' || o.documentation.status === 'approved';
-  const canApprove = o.status === 'technical_review' && docsReady;
+  const openBlockers = o.documentation.blockers.filter((b) => b.severity === 'blocking' && !b.resolved);
+  // pe backendul real blocajele se rezolvă unul câte unul; mock-ul le închide singur la aprobare
+  const blockersGate = !!api.resolveBlocker && openBlockers.length > 0;
+  const canApprove = o.status === 'technical_review' && docsReady && !blockersGate;
   const canRelease = o.status === 'approved' && !shortage && !o.production_authorized && o.payment.status === 'confirmed';
   const unpaid = o.payment.status !== 'confirmed';
+  const approveWhy = o.status === 'technical_review' && blockersGate ? `Rezolvă întâi ${openBlockers.length === 1 ? 'blocajul' : `cele ${openBlockers.length} blocaje`} din dreapta.` : '';
   const releaseWhy = o.status !== 'approved' ? 'Întâi aprobarea tehnică.' : shortage ? 'Lipsesc plăci din stoc.' : unpaid ? 'Întâi avansul.' : '';
   const assessment = o.internal?.assessment;
 
@@ -256,11 +363,14 @@ function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBac
     () => [
       { done: o.payment.status === 'confirmed', label: 'Avans primit' },
       { done: docsReady, label: 'Documentație generată' },
+      ...(api.resolveBlocker && o.documentation.blockers.some((b) => b.severity === 'blocking')
+        ? [{ done: !openBlockers.length, label: 'Blocaje verificate de tehnician' }]
+        : []),
       ...(capabilities.inventory ? [{ done: !shortage, label: 'Materiale în stoc' }] : []),
       { done: ['approved', 'in_production', 'delivered'].includes(o.status), label: 'Aprobare tehnică' },
       { done: o.production_authorized, label: 'Pornită în producție' },
     ],
-    [o, docsReady, shortage],
+    [o, docsReady, shortage, openBlockers.length],
   );
 
   return (
@@ -276,6 +386,17 @@ function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBac
           <p className="muted">
             {o.client.name}, {o.client.city} · {o.client.phone} · versiunea {shortId(o.version_id)} · {lei(o.total_minor)}
           </p>
+          {o.client.company_name && (
+            <p className="muted small">
+              {o.client.company_name} · CUI {o.client.cui}
+              {o.client.reg_com ? ` · ${o.client.reg_com}` : ''}
+            </p>
+          )}
+          {o.confirmation && (
+            <button type="button" className="btn btn-quiet btn-sm" onClick={() => void downloadDocument(o.confirmation!)}>
+              Confirmarea comenzii (PDF)
+            </button>
+          )}
         </div>
         <span className={`status status--${o.status}`}>{STATUS[o.status]}</span>
       </header>
@@ -297,7 +418,7 @@ function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBac
               ))}
             </ul>
             <div className="detail__actions">
-              <button type="button" className="btn btn-primary btn-lg" disabled={!canApprove || working} onClick={() => void act('POST /technical-review', () => api.technicalReview(o.id, { decision: 'approve' }), 'Proiect aprobat tehnic.')}>
+              <button type="button" className="btn btn-primary btn-lg" disabled={!canApprove || working} title={approveWhy} onClick={() => void act('POST /technical-review', () => api.technicalReview(o.id, { decision: 'approve' }), 'Proiect aprobat tehnic.')}>
                 Aprob tehnic
               </button>
               <button
@@ -310,7 +431,11 @@ function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBac
                 Pornește producția
               </button>
             </div>
-            {!canRelease && !o.production_authorized && o.status !== 'awaiting_payment' && releaseWhy && <p className="small muted">{releaseWhy}</p>}
+            {approveWhy ? (
+              <p className="small muted">{approveWhy}</p>
+            ) : (
+              !canRelease && !o.production_authorized && o.status !== 'awaiting_payment' && releaseWhy && <p className="small muted">{releaseWhy}</p>
+            )}
           </div>
 
           {api.recordPayment && o.payment.status === 'pending' && <RecordPayment order={o} working={working} act={act} />}
@@ -325,7 +450,7 @@ function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBac
                       {DOC_LABEL[d.type] ?? d.name}
                       {d.status === 'preliminary' && <em className="pill pill-warn">preliminar</em>}
                     </span>
-                    <button type="button" className="btn btn-quiet btn-sm" onClick={() => void download(d)}>
+                    <button type="button" className="btn btn-quiet btn-sm" onClick={() => void downloadDocument(d)}>
                       Descarcă
                     </button>
                   </li>
@@ -336,19 +461,22 @@ function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBac
         </div>
 
         <div className="detail__col">
-          {o.documentation.explanation && (
+          {(o.documentation.explanation || o.documentation.blockers.length > 0) && (
             <div className="card">
               <h3>Ce spune agentul tehnic</h3>
-              <p>{o.documentation.explanation}</p>
-              {o.documentation.blockers.length > 0 && (
-                <ul className="issues">
-                  {o.documentation.blockers.map((b) => (
-                    <li key={b.code + b.message} className={b.severity === 'blocking' ? 'is-error' : 'is-warn'}>
-                      {b.message}
-                    </li>
-                  ))}
-                </ul>
-              )}
+              {o.documentation.explanation && <p>{o.documentation.explanation}</p>}
+              {o.documentation.blockers.length > 0 &&
+                (api.resolveBlocker ? (
+                  <Blockers order={o} working={working} act={act} />
+                ) : (
+                  <ul className="issues">
+                    {o.documentation.blockers.map((b) => (
+                      <li key={b.code + b.message} className={b.severity === 'blocking' ? 'is-error' : 'is-warn'}>
+                        {b.message}
+                      </li>
+                    ))}
+                  </ul>
+                ))}
             </div>
           )}
 
@@ -457,20 +585,6 @@ function OrderDetail({ order: o, onBack, onChange, name }: { order: Order; onBac
       </div>
     </section>
   );
-}
-
-async function download(d: OrderDocument) {
-  try {
-    const blob = await api.download(d);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = d.name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-  } catch (e) {
-    handleError(e, 'Documentul nu s-a descărcat.');
-  }
 }
 
 // ---------- ce face fiecare parte ----------

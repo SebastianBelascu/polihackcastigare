@@ -17,6 +17,7 @@ import { capabilities } from './capabilities';
 import { readSse } from './http';
 import { rectOutline } from '../lib/room';
 import { briefData, briefMessage } from '../lib/brief';
+import { TEMPLATES, templateOf, type FurnitureKind } from '../lib/templates';
 import type { AgUiEvent, ActivityEntry, RunAgentInput } from '../contract/agui';
 import type { A2UISurface } from '../contract/a2ui';
 import type {
@@ -74,6 +75,7 @@ interface DParams {
   depth_mm: number;
   shelves: number;
   doors: number;
+  drawers?: number;
   material_id: string;
   back_material_id: string;
 }
@@ -168,13 +170,22 @@ interface DOrder {
   package_id?: string | null;
   package_status?: string | null;
   production_job_id?: string | null;
+  client?: ClientDetails | null;
+  confirmation_asset_id?: string | null;
 }
 interface DPackage {
   id: string;
   order_id: string;
   status: string;
   created_at: string;
-  manifest: { blockers?: string[]; warnings?: string[]; explanation?: string; version_id?: string; production_authorized?: boolean };
+  manifest: {
+    blockers?: string[];
+    warnings?: string[];
+    explanation?: string;
+    version_id?: string;
+    production_authorized?: boolean;
+    resolutions?: { blocker: string; note: string; resolved_by: string; resolved_at: string }[];
+  };
   files: { id: string; asset_id: string; type: string; validation_status: string }[];
 }
 interface DVersion {
@@ -219,6 +230,8 @@ interface OrderMeta {
   title?: string;
   client?: ClientDetails;
   docs_running?: boolean;
+  /** Rezultatul ultimei rulări a agentului tehnic, văzut de aici (clientul nu are acces la pachet). */
+  docs_result?: 'done' | 'failed';
   /** Avans înregistrat din atelier (până apare paid_minor în GET /orders). */
   paid?: boolean;
 }
@@ -302,10 +315,16 @@ const DETAIL_RO: [RegExp, string][] = [
   [/resolve the existing pending workflow/i, 'Răspunde întâi la propunerea deschisă.'],
   [/resolve manufacturing blockers/i, 'Pachetul are blocaje de fabricație și nu poate fi aprobat încă.'],
   [/valid technical approval without blockers/i, 'Producția cere aprobarea tehnică, fără blocaje.'],
+  [/only a package awaiting technical review can change/i, 'Pachetul a fost deja aprobat sau respins; nu se mai poate modifica.'],
+  [/blocker not found in this package/i, 'Blocajul nu mai există în pachet. Reîncarcă comanda.'],
+  [/project already has an order/i, 'Proiectul are deja o comandă.'],
   [/required payment has not been verified/i, 'Avansul nu e confirmat încă în contabilitate.'],
   [/requires an authorized project staff role|administrator role required/i, 'Contul tău nu are rolul necesar pentru operația asta.'],
   [/invalid or expired access token/i, 'Sesiunea a expirat. Autentifică-te din nou.'],
   [/only the project owner may accept/i, 'Doar clientul care deține proiectul poate accepta oferta.'],
+  [/not a valid Romanian CUI/i, 'CUI-ul firmei nu e valid. Verifică cifrele.'],
+  [/company_name is required/i, 'Completează denumirea firmei.'],
+  [/requires a commercial, technical or admin role/i, 'Exportul e disponibil doar pentru personalul firmei.'],
   [/unsupported asset type/i, 'Acceptăm doar JPG, PNG, PDF sau GLB.'],
   [/maximum asset size/i, 'Fișierul e prea mare (maxim 20 MB).'],
   [/invalid image|invalid pdf|invalid binary gltf/i, 'Fișierul nu se poate citi.'],
@@ -339,15 +358,25 @@ function errorBody(status: number, j: unknown): ApiErrorBody {
 // traducerea snapshotului
 // ====================================================================================
 
+const PART_NAMES: Record<string, string> = {
+  left: 'Lateral stânga', right: 'Lateral dreapta', bottom: 'Baza', top: 'Blatul de sus', back: 'Spatele',
+  separator: 'Separatorul sertarelor', headboard: 'Tăblia de la cap', footboard: 'Tăblia de la picioare',
+  rail_left: 'Lonjeronul stâng', rail_right: 'Lonjeronul drept', rail_center: 'Lonjeronul din mijloc', modesty: 'Panoul frontal',
+};
+const DRAWER_PARTS: Record<string, string> = { left: 'lateral stânga', right: 'lateral dreapta', back: 'spate', bottom: 'fund' };
+
 function componentLabel(name: string): string {
-  const m = /^(shelf|door)_(\d+)$/.exec(name);
-  if (m) return `${m[1] === 'shelf' ? 'Polița' : 'Ușa'} ${m[2]}`;
-  return ({ left: 'Lateral stânga', right: 'Lateral dreapta', bottom: 'Baza', top: 'Blatul de sus', back: 'Spatele' } as Record<string, string>)[name] ?? name;
+  let m = /^(shelf|door|drawer|divider)_(\d+)$/.exec(name);
+  if (m) return `${{ shelf: 'Polița', door: 'Ușa', drawer: 'Sertarul', divider: 'Montantul' }[m[1]]} ${m[2]}`;
+  if ((m = /^shelf_(\d+)_(\d+)$/.exec(name))) return `Polița ${m[2]}, coloana ${m[1]}`;
+  if ((m = /^drawer_(\d+)_(left|right|back|bottom)$/.exec(name))) return `Sertarul ${m[1]}, ${DRAWER_PARTS[m[2]]}`;
+  return PART_NAMES[name] ?? name;
 }
 
 function componentType(c: DComponent): ComponentType {
   if (c.type === 'horizontal') return c.name === 'top' ? 'top' : 'bottom';
   if (['side', 'back', 'shelf', 'door', 'divider', 'drawer_front', 'plinth', 'rail', 'handle', 'top', 'bottom'].includes(c.type)) return c.type as ComponentType;
+  if (c.type === 'headboard' || c.type === 'footboard') return 'back';
   return 'divider';
 }
 
@@ -497,11 +526,23 @@ function mapVersions(list: DVersion[]): Version[] {
   });
 }
 
+/** Ușile, sertarele și polițele pe care le are șablonul piesei (patul și biroul n-au). */
+function partCounts(f: DFurniture): string[] {
+  const t = templateOf(f.type);
+  const p = f.parameters;
+  const n = (v: number, one: string, many: string) => `${v} ${v === 1 ? one : many}`;
+  return [
+    ...(t.doors[1] ? [p.doors ? n(p.doors, 'ușă', 'uși') : 'fără uși'] : []),
+    ...(t.drawers[1] ? [n(p.drawers ?? 0, 'sertar', 'sertare')] : []),
+    ...(t.shelves[1] ? [n(p.shelves, 'poliță', 'polițe')] : []),
+  ];
+}
+
 function furnitureSummary(list: DFurniture[] | undefined, mats: Map<string, string>): string[] {
   return (list ?? []).map((f) => {
     const p = f.parameters;
     const cm = (mm: number) => Math.round(mm / 10);
-    const bits = [`${cm(p.width_mm)} × ${cm(p.height_mm)} × ${cm(p.depth_mm)} cm`, `${p.shelves} ${p.shelves === 1 ? 'poliță' : 'polițe'}`, p.doors ? `${p.doors} ${p.doors === 1 ? 'ușă' : 'uși'}` : 'fără uși'];
+    const bits = [`${cm(p.width_mm)} × ${cm(p.height_mm)} × ${cm(p.depth_mm)} cm`, ...partCounts(f)];
     const mat = mats.get(p.material_id);
     if (mat) bits.push(mat);
     return `${f.name}: ${bits.join(', ')}`;
@@ -519,13 +560,25 @@ const DOC_LABEL: Record<string, [OrderDocument['type'], string, string]> = {
   assembly: ['assembly', 'Instrucțiuni de montaj', 'application/pdf'],
 };
 
+const FILE_EXT: Record<string, string> = { 'text/csv': 'csv', 'application/dxf': 'dxf', 'application/pdf': 'pdf', 'application/json': 'json' };
+const fileExtension = (mime: string) => FILE_EXT[mime] ?? 'bin';
+
 const BLOCKER_RO: [RegExp, string][] = [
   [/hardware drilling specifications/i, 'Găurile pentru feronerie și toleranțele îmbinărilor trebuie definite de tehnician.'],
   [/demo construction rules/i, 'Regulile de construcție și adaosurile sunt de demo; le verifică un specialist.'],
 ];
 
 function mapBlockers(m: DPackage['manifest']): Blocker[] {
-  const one = (text: string, severity: Blocker['severity']): Blocker => ({ code: 'MANUFACTURING', message: BLOCKER_RO.find(([re]) => re.test(text))?.[1] ?? text, severity });
+  const one = (text: string, severity: Blocker['severity']): Blocker => {
+    const r = m.resolutions?.find((x) => x.blocker === text);
+    return {
+      code: 'MANUFACTURING',
+      message: BLOCKER_RO.find(([re]) => re.test(text))?.[1] ?? text,
+      severity,
+      source: text,
+      ...(r && { resolved: { note: r.note, at: r.resolved_at } }),
+    };
+  };
   return [...(m.blockers ?? []).map((t) => one(t, 'blocking')), ...(m.warnings ?? []).map((t) => one(t, 'warning'))];
 }
 
@@ -625,11 +678,14 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
 
   // ---------- comenzi ----------
 
+  let docsForbidden = false;
   async function packages(oid: string): Promise<DPackage[] | null> {
+    if (docsForbidden) return null;
     try {
       return await req<DPackage[]>('GET', `/orders/${enc(oid)}/documents`);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 403) return null; // clientul nu vede documentele tehnice
+      // clientul nu vede documentele tehnice; nu mai întrebăm la fiecare reîncărcare
+      if (e instanceof ApiError && e.status === 403) return ((docsForbidden = true), null);
       throw e;
     }
   }
@@ -653,16 +709,20 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     const pkgStatus = pkg?.status ?? o.package_status ?? null;
     const produced = o.status === 'production_authorized' || !!o.production_job_id;
     const docsRunning = !!meta?.docs_running && !pkg;
+    // clientul nu vede pachetul: ne bazăm pe rezultatul rulării de aici
+    const docsDone = !!pkg || (pk === null && meta?.docs_result === 'done');
+    const docsFailed = !pkg && !docsRunning && meta?.docs_result === 'failed';
 
+    // pe backendul real avansul se înregistrează din atelier înainte de producție, nu înaintea documentației
     let status: OrderStatus;
     if (produced) status = 'in_production';
     else if (pkgStatus === 'approved') status = 'approved';
-    else if (pkgStatus) status = 'technical_review';
-    else if (docsRunning || pk === null) status = 'documentation';
-    else status = 'paid';
+    else if (pkgStatus || docsDone) status = 'technical_review';
+    else status = 'documentation';
 
     const documents: OrderDocument[] = (pkg?.files ?? []).map((f) => {
-      const [type, name, mime] = DOC_LABEL[f.type] ?? (['report', f.type, 'application/octet-stream'] as const);
+      const [type, , mime] = DOC_LABEL[f.type] ?? (['report', f.type, 'application/octet-stream'] as const);
+      const name = `comanda-${o.id.slice(0, 8)}-${f.type.replace(/_/g, '-')}.${fileExtension(mime)}`;
       return { id: f.id, type, name, status: f.validation_status === 'preliminary' ? 'preliminary' : 'generated', url: `asset:${f.asset_id}`, mime, version_id: o.version_id };
     });
 
@@ -672,7 +732,7 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
       quote_id: o.quote_id,
       version_id: o.version_id,
       created_at: o.accepted_at,
-      client: meta?.client ?? { name: 'Client', city: '—', phone: '—' },
+      client: o.client ?? meta?.client ?? { name: 'Client', city: '—', phone: '—' },
       title: meta?.title ?? o.project_name ?? (quote ? furnitureSummary(quote.specifications_snapshot.furniture, matNames)[0]?.split(':')[0] : undefined) ?? 'Comandă',
       status,
       total_minor: o.total_minor,
@@ -682,7 +742,7 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
         deposit_minor: o.deposit_required_minor,
       },
       documentation: {
-        status: pkg ? (pkg.status === 'approved' ? 'approved' : 'preliminary') : docsRunning ? 'running' : 'not_started',
+        status: pkg ? (pkg.status === 'approved' ? 'approved' : 'preliminary') : docsRunning ? 'running' : docsDone ? 'preliminary' : docsFailed ? 'failed' : 'not_started',
         documents,
         blockers: pkg ? mapBlockers(pkg.manifest) : [],
         explanation: pkg?.manifest.explanation ?? null,
@@ -692,6 +752,9 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
       procurement: null,
       production_authorized: produced,
       furniture: quote?.specifications_snapshot.furniture ? mapFurniture(quote.specifications_snapshot.furniture) : undefined,
+      confirmation: o.confirmation_asset_id
+        ? { id: o.confirmation_asset_id, type: 'report', name: `confirmare-comanda-${o.id.slice(0, 8)}.pdf`, status: 'generated', url: `asset:${o.confirmation_asset_id}`, mime: 'application/pdf', version_id: o.version_id }
+        : null,
     };
   }
 
@@ -879,7 +942,9 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     },
 
     async acceptQuote(qid, b) {
-      const o = await req<DOrder>('POST', `/quotes/${enc(qid)}/accept`, { idempotency_key: b.idempotency_key.length >= 8 ? b.idempotency_key : `accept_${qid}`, accepted: true });
+      // câmpurile goale nu se trimit: backendul le validează doar când există
+      const client = Object.fromEntries(Object.entries(b.client).filter(([, v]) => typeof v === 'string' && v.trim() !== '').map(([k, v]) => [k, (v as string).trim()]));
+      const o = await req<DOrder>('POST', `/quotes/${enc(qid)}/accept`, { idempotency_key: b.idempotency_key.length >= 8 ? b.idempotency_key : `accept_${qid}`, accepted: true, client });
       const pid = store.quotes[qid] ?? '';
       const d = raw.get(pid);
       store.orders[o.id] = { project_id: pid, quote_id: qid, client: b.client, title: d?.furniture.map((f) => f.name).join(', ') || d?.name || 'Comandă' };
@@ -916,6 +981,11 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
       matNames = new Map(list.map((m) => [m.id, m.name]));
       matList = list;
       return list;
+    },
+
+    async exportOrdersCsv() {
+      const res = await send('GET', '/accounting/orders.csv', undefined, 'text/csv');
+      return res.blob();
     },
 
     async download(doc) {
@@ -956,6 +1026,12 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     async technicalReview(oid, b) {
       const pkg = await latestPackage(oid);
       await req('POST', `/documentation/${enc(pkg.id)}/review`, { decision: b.decision === 'approve' ? 'approved' : 'rejected', comments: b.note ?? '' });
+      return getOrder(oid);
+    },
+
+    async resolveBlocker(oid, b) {
+      const pkg = await latestPackage(oid);
+      await req('POST', `/documentation/${enc(pkg.id)}/blockers/resolve`, { blocker: b.blocker, note: b.note });
       return getOrder(oid);
     },
 
@@ -1031,9 +1107,12 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     };
   }
 
-  /** Formularul de dulap nou (WardrobeBrief): cotele potrivite camerei, materialele din catalog. */
+  const ADD_FURNITURE = /^adaugă (o piesă de )?mobil(ier|ă)\.?$/i;
+
+  /** Formularul de mobilier nou (WardrobeBrief): tipul, cotele potrivite camerei, materialele din catalog. */
   const openBrief = new Map<string, string>();
-  async function* briefSurface(pid: string, note: string): AsyncGenerator<AgUiEvent> {
+  async function* briefSurface(pid: string, note: string, type: FurnitureKind = 'wardrobe'): AsyncGenerator<AgUiEvent> {
+    const tpl = TEMPLATES[type];
     if (!matList.length) await api.getMaterials();
     const d = raw.get(pid) ?? (await rawProject(pid));
     const boards = matList.filter((m) => m.kind === 'board' && m.available);
@@ -1048,14 +1127,17 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
       surfaceId,
       component: 'WardrobeBrief',
       agent: 'design',
-      title: 'Dulapul tău',
+      title: d.furniture.length ? 'Ce mai adaugi în cameră?' : 'Mobilierul tău',
       props: {
         note,
-        width_mm: Math.min(1000, room ? room.width_mm : 1000),
-        height_mm: Math.min(2200, room ? room.height_mm - 100 : 2200),
-        depth_mm: 600,
-        doors: 2,
-        shelves: 3,
+        type,
+        room: room ? { width_mm: room.width_mm, height_mm: room.height_mm, depth_mm: room.depth_mm } : null,
+        width_mm: Math.min(tpl.defaults.width_mm, room ? room.width_mm : Infinity),
+        height_mm: Math.min(tpl.defaults.height_mm, room ? room.height_mm - 100 : Infinity),
+        depth_mm: tpl.defaults.depth_mm,
+        doors: tpl.defaults.doors,
+        drawers: tpl.defaults.drawers,
+        shelves: tpl.defaults.shelves,
         material_id: (boards.find((m) => m.code === 'pal_white') ?? boards[0]).id,
         back_material_id: backs[0]?.id ?? null,
         body_options: boards.map((m) => ({ material_id: m.id, name: m.name, note: m.note })),
@@ -1064,24 +1146,27 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
         max_shelves: 8,
       },
       actions: [
-        { name: 'submit_brief', label: 'Propune dulapul', primary: true },
+        { name: 'submit_brief', label: 'Propune piesa', primary: true },
         { name: 'skip', label: 'Scriu eu' },
       ],
     });
   }
 
   /** Ce s-ar schimba dacă se aplică propunerea (din candidatul salvat de backend). */
-  async function describeCandidate(pid: string, candidateId: string): Promise<string[]> {
+  async function describeCandidate(pid: string, candidateId: string): Promise<{ changes: string[]; preview: Furniture[] }> {
     try {
       const c = await req<{ snapshot: { furniture: DFurniture[]; room: DRoom | null } }>('GET', `/projects/${enc(pid)}/candidates/${enc(candidateId)}`);
       const before = raw.get(pid)?.furniture ?? [];
       const cm = (mm: number) => `${Math.round(mm / 10)} cm`;
       const out: string[] = [];
+      const touched: DFurniture[] = [];
       for (const f of c.snapshot.furniture) {
+        const prev = before.find((x) => x.id === f.id);
+        if (!prev || JSON.stringify(prev.parameters) !== JSON.stringify(f.parameters) || JSON.stringify(prev.components) !== JSON.stringify(f.components) || JSON.stringify(prev.position_mm) !== JSON.stringify(f.position_mm)) touched.push(f);
         const old = before.find((x) => x.id === f.id);
         const p = f.parameters;
         if (!old) {
-          out.push(`Corp nou: ${f.name}, ${cm(p.width_mm)} × ${cm(p.height_mm)} × ${cm(p.depth_mm)}, ${p.shelves} polițe, ${p.doors} uși${matNames.get(p.material_id) ? `, ${matNames.get(p.material_id)}` : ''}`);
+          out.push(`Piesă nouă: ${[`${f.name}, ${cm(p.width_mm)} × ${cm(p.height_mm)} × ${cm(p.depth_mm)}`, ...partCounts(f), ...(matNames.get(p.material_id) ? [matNames.get(p.material_id)] : [])].join(', ')}`);
           continue;
         }
         const o = old.parameters;
@@ -1090,14 +1175,18 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
         if (o.depth_mm !== p.depth_mm) out.push(`Adâncime: ${cm(o.depth_mm)} → ${cm(p.depth_mm)}`);
         if (o.shelves !== p.shelves) out.push(`Polițe: ${o.shelves} → ${p.shelves}`);
         if (o.doors !== p.doors) out.push(`Uși: ${o.doors} → ${p.doors}`);
+        if ((o.drawers ?? 0) !== (p.drawers ?? 0)) out.push(`Sertare: ${o.drawers ?? 0} → ${p.drawers ?? 0}`);
         if (o.material_id !== p.material_id) out.push(`Material: ${matNames.get(o.material_id) ?? 'altul'} → ${matNames.get(p.material_id) ?? 'altul'}`);
+        // mutare: poziția e colțul stânga-spate al corpului, față de peretele din stânga și cel din spate
+        if (old.position_mm[0] !== f.position_mm[0]) out.push(`Mutat: ${cm(old.position_mm[0])} → ${cm(f.position_mm[0])} de la peretele din stânga`);
+        if (old.position_mm[2] !== f.position_mm[2]) out.push(`Mutat: ${cm(old.position_mm[2])} → ${cm(f.position_mm[2])} de la peretele din spate`);
         const recolored = f.components.filter((x) => old.components.find((y) => y.id === x.id && y.material_id !== x.material_id)).length;
         if (recolored && o.material_id === p.material_id) out.push(`Material schimbat la ${recolored} ${recolored === 1 ? 'piesă' : 'piese'}`);
       }
       for (const old of before) if (!c.snapshot.furniture.some((f) => f.id === old.id)) out.push(`Scoate ${old.name}`);
-      return out;
+      return { changes: out, preview: mapFurniture(touched) };
     } catch {
-      return [];
+      return { changes: [], preview: [] };
     }
   }
 
@@ -1180,13 +1269,13 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     if (pendingSurface) {
       const inter = d?.pending_interaction?.id === pendingSurface.id ? d.pending_interaction : null;
       interrupts.set(pendingSurface.id, { version: inter?.expected_version_id ?? d?.version_id ?? '', threadId: ctx.threadId, pid: ctx.pid });
-      const changes = inter?.candidate_id ? await describeCandidate(ctx.pid, inter.candidate_id) : [];
+      const { changes, preview } = inter?.candidate_id ? await describeCandidate(ctx.pid, inter.candidate_id) : { changes: [], preview: [] };
       yield surface({
         surfaceId: pendingSurface.id,
         component: 'ConfirmationDialog',
         agent: 'design',
         title: 'Confirmi schimbarea?',
-        props: { message: pendingSurface.message && pendingSurface.message !== lastText ? pendingSurface.message : 'Aplic propunerea pe proiect?', changes, candidate_id: inter?.candidate_id ?? pendingSurface.id },
+        props: { message: pendingSurface.message && pendingSurface.message !== lastText ? pendingSurface.message : 'Aplic propunerea pe proiect?', changes, preview, candidate_id: inter?.candidate_id ?? pendingSurface.id },
         actions: [
           { name: 'confirm', label: pendingSurface.labels.confirm, primary: true },
           { name: 'cancel', label: pendingSurface.labels.cancel },
@@ -1208,9 +1297,13 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
       });
     }
 
-    // agentul a cerut detalii în loc să propună, iar proiectul n-are încă dulap → formular în loc de întrebări
-    if (ctx.action === 'design' && !pendingSurface && finished && !d?.furniture.length)
-      yield* briefSurface(ctx.pid, 'Completează aici și îți fac propunerea din prima. Poți și să-mi scrii.');
+    // agentul a cerut detalii în loc să propună → formular (A2UI) în loc de întrebări în text;
+    // fără dulap în proiect, formularul apare după orice răspuns fără propunere
+    if (ctx.action === 'design' && !pendingSurface && finished && (finished.needs_details === true || !d?.furniture.length))
+      yield* briefSurface(
+        ctx.pid,
+        d?.furniture.length ? 'Alege cotele dulapului nou aici, în loc să-mi scrii toate detaliile.' : 'Completează aici și îți fac propunerea din prima. Poți și să-mi scrii.',
+      );
 
     yield { type: 'RUN_FINISHED', threadId: ctx.threadId, runId: '' };
   }
@@ -1341,11 +1434,18 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
         if ((fp.trigger === 'order_paid' || fp.trigger === 'order_accepted') && fp.order_id) {
           const o = await req<DOrder>('GET', `/orders/${enc(fp.order_id)}`);
           const meta = store.orders[fp.order_id];
-          if (meta) (meta.docs_running = true), persist();
+          if (meta) (meta.docs_running = true), delete meta.docs_result, persist();
+          let failed = false;
           try {
-            yield* runWorkflow(pid, 'documentation', { ...base, messages: [], forwardedProps: { project_id: pid, expected_version_id: o.version_id, action: 'documentation', selected_component_ids: [], order_id: fp.order_id } }, 'doc', signal);
+            for await (const ev of runWorkflow(pid, 'documentation', { ...base, messages: [], forwardedProps: { project_id: pid, expected_version_id: o.version_id, action: 'documentation', selected_component_ids: [], order_id: fp.order_id } }, 'doc', signal)) {
+              if (ev.type === 'RUN_ERROR') failed = true;
+              yield ev;
+            }
+          } catch (e) {
+            failed = true;
+            throw e;
           } finally {
-            if (meta) (meta.docs_running = false), persist();
+            if (meta) (meta.docs_running = false), (meta.docs_result = failed ? 'failed' : 'done'), persist();
           }
           return;
         }
@@ -1353,6 +1453,12 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
         // 4) mesaj obișnuit → workflow-ul de design
         const last = [...input.messages].reverse().find((m) => m.role === 'user');
         if (!last) return;
+        // „Adaugă mobilier” deschide direct formularul (fără apel la agent, deci fără cotă AI)
+        if (ADD_FURNITURE.test(last.content.trim())) {
+          yield* briefSurface(pid, 'Alege piesa, cotele și materialul; agentul o așază într-un loc liber din cameră.');
+          yield { type: 'RUN_FINISHED', threadId: '', runId: base.runId };
+          return;
+        }
         const d = await rawProject(pid);
         const selected = fp.selected_component_ids.flatMap((id) => {
           const f = d.furniture.find((x) => x.id === id);

@@ -263,7 +263,7 @@ function Wall({ g, index }: { g: RoomGeometry; index: number }) {
 
 const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
-function FurnitureGroup({ f, outline, interactive }: { f: Furniture; outline: [number, number][] | null; interactive: boolean }) {
+function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furniture; outline: [number, number][] | null; interactive: boolean; sketch?: boolean }) {
   const preview = useApp((s) => (s.preview?.furnitureId === f.id ? s.preview : null));
   const selection = useApp((s) => s.selection);
   const interior = useApp((s) => s.interior);
@@ -336,7 +336,7 @@ function FurnitureGroup({ f, outline, interactive }: { f: Furniture; outline: [n
         {f.components.map((c) => {
           const front = isFront(c);
           const variant: Variant = interior && front ? 'ghost' : selection.includes(c.id) ? 'selected' : issueIds.includes(c.id) || wholeIssue ? 'issue' : 'normal';
-          return <Part key={c.id} c={c} furnitureId={f.id} material={materials[c.material_id]} variant={variant} outlined={wholeSelected} ghost={interior && front} />;
+          return <Part key={c.id} c={c} furnitureId={f.id} material={materials[c.material_id]} variant={variant} outlined={wholeSelected} ghost={interior && front} sketch={sketch} />;
         })}
       </group>
       {interactive && (wholeSelected || selectedComp) && (
@@ -366,7 +366,7 @@ function panelGeometry(c: Component) {
 
 const VERTICAL_GRAIN = new Set(['door', 'side', 'divider', 'back']);
 
-function Part({ c, furnitureId, material, variant, outlined, ghost }: { c: Component; furnitureId: string; material: Material | undefined; variant: Variant; outlined: boolean; ghost: boolean }) {
+function Part({ c, furnitureId, material, variant, outlined, ghost, sketch = false }: { c: Component; furnitureId: string; material: Material | undefined; variant: Variant; outlined: boolean; ghost: boolean; sketch?: boolean }) {
   const geometry = panelGeometry(c);
   const mat = meshMaterial(material, VERTICAL_GRAIN.has(c.type), variant);
   return (
@@ -381,13 +381,14 @@ function Part({ c, furnitureId, material, variant, outlined, ghost }: { c: Compo
       raycast={ghost ? noRaycast : undefined}
     >
       {(variant === 'selected' || outlined) && !ghost && <Edges color="#23413A" threshold={20} />}
+      {sketch && variant === 'normal' && !outlined && <Edges color="#7d6f60" threshold={20} />}
     </mesh>
   );
 }
 
 // ---------- previzualizare mică (ofertă, atelier) ----------
 
-export function FurniturePreview({ furniture, className }: { furniture: Furniture[]; className?: string }) {
+export function FurniturePreview({ furniture, className, orbit = false }: { furniture: Furniture[]; className?: string; orbit?: boolean }) {
   const box = useMemo(() => {
     let maxX = 0;
     let maxY = 0;
@@ -400,9 +401,12 @@ export function FurniturePreview({ furniture, className }: { furniture: Furnitur
   }, [furniture]);
   const local = useMemo(() => furniture.map((f, i) => ({ ...f, position_mm: [i * (dims(f).width + 200), 0, 0] as Vec3, rotation_rad: [0, 0, 0] as Vec3 })), [furniture]);
   const size = Math.max(box.w, box.h);
+  // miniatura din chat: vedere de trei sferturi, ca să se vadă și adâncimea; oferta rămâne aproape frontală
+  const dist = size * (orbit ? 2.25 : 2.9) + (orbit ? 0.4 : 0.6);
+  const camPos: [number, number, number] = orbit ? [box.w / 2 + dist * Math.sin(0.55), box.h * 0.75, 0.3 + dist * Math.cos(0.55)] : [box.w / 2 + size * 0.75, box.h * 0.72, dist];
   return (
     <div className={className}>
-      <Canvas shadows dpr={[1, 2]} frameloop="demand" camera={{ fov: 30, position: [box.w / 2 + size * 0.75, box.h * 0.72, size * 2.9 + 0.6], near: 0.05, far: 50 }} gl={{ preserveDrawingBuffer: true }} onCreated={({ gl, camera }) => {
+      <Canvas shadows dpr={[1, 2]} frameloop="demand" camera={{ fov: 30, position: camPos, near: 0.05, far: 50 }} gl={{ preserveDrawingBuffer: true }} onCreated={({ gl, camera }) => {
         gl.toneMapping = THREE.ACESFilmicToneMapping;
         gl.toneMappingExposure = 0.85;
         camera.lookAt(box.w / 2, box.h * 0.48, 0.3);
@@ -414,7 +418,8 @@ export function FurniturePreview({ furniture, className }: { furniture: Furnitur
           <circleGeometry args={[6, 48]} />
           <meshStandardMaterial color="#E6E3DC" roughness={0.9} />
         </mesh>
-        {local.map((f) => <FurnitureGroup key={f.id} f={f} outline={null} interactive={false} />)}
+        {local.map((f) => <FurnitureGroup key={f.id} f={f} outline={null} interactive={false} sketch={orbit} />)}
+        {orbit && <OrbitControls makeDefault target={[box.w / 2, box.h * 0.48, 0.3]} enableZoom={false} enablePan={false} enableDamping minPolarAngle={Math.PI / 5} maxPolarAngle={Math.PI / 2.05} />}
       </Canvas>
     </div>
   );

@@ -45,7 +45,7 @@ export function outlineSize(c: Component) {
   return { w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
 }
 
-export const isFront = (c: Component) => c.type === 'door' || (c.type === 'handle' && !c.id.includes('drawer'));
+export const isFront = (c: Component) => c.type === 'door' || c.type === 'drawer_front' || (c.type === 'handle' && !c.id.includes('drawer'));
 
 export const lei = (minor: number | null | undefined) => (minor == null ? '—' : `${new Intl.NumberFormat('ro-RO').format(Math.round(minor / 100))} lei`);
 export const cmLabel = (mm: number) => `${Math.round(mm / 10)} cm`;

@@ -32,7 +32,7 @@ const STEP_LABEL: Record<string, string> = {
   documentation: 'Agentul tehnic generează documentele',
 };
 
-// Pe backendul real dulapul are doar cote, uși, polițe și material (fără bară de haine sau sertare).
+// Pe backendul real: dulap, pat, noptieră, comodă, birou, bibliotecă și comodă TV (fără bară de haine sau colțare).
 const SUGGEST = usingMock
   ? {
       empty: ['Vreau un dulap cu bară de haine și sertare', 'Un dulap până în tavan, alb', 'Ce materiale aveți?'],
@@ -40,8 +40,8 @@ const SUGGEST = usingMock
       selected: ['Fă asta din nuc', 'Scoate polița asta', 'Fă ușa selectată cu 100 mm mai lată'],
     }
   : {
-      empty: ['Un dulap alb de 100 cm, cu 2 uși și 3 polițe', 'Un dulap din stejar, 80 cm lățime, o ușă', 'Ce materiale aveți?'],
-      design: ['Vreau corpul din stejar închis', 'Mai adaugă o poliță', 'Fă-l mai îngust cu 10 cm', 'Calculează prețul'],
+      empty: ['Adaugă mobilier', 'Un pat de 160 × 200 din stejar natur', 'Un dulap alb de 100 cm, cu 2 uși', 'Ce materiale aveți?'],
+      design: ['Adaugă mobilier', 'Pune o noptieră lângă pat', 'Vreau corpul din stejar închis', 'Calculează prețul'],
       selected: ['Fă asta din stejar închis', 'Mai adaugă o poliță', 'Fă-l mai lat cu 10 cm'],
     };
 

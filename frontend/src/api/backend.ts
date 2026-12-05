@@ -31,11 +31,8 @@ export interface ComponentPatch {
   };
 }
 
-export interface ClientDetails {
-  name: string;
-  city: string;
-  phone: string;
-}
+export type { ClientDetails } from '../contract/snapshot';
+import type { ClientDetails } from '../contract/snapshot';
 
 export interface Backend {
   // proiecte — din documente
@@ -49,6 +46,8 @@ export interface Backend {
   restoreVersion(projectId: string, body: { expected_version_id: string | null; target_version_id: string }): Promise<ProjectSnapshot>;
   estimate(projectId: string, body: { expected_version_id: string | null }): Promise<ProjectSnapshot>;
   acceptQuote(quoteId: string, body: { expected_version_id: string; client: ClientDetails; idempotency_key: string }): Promise<Order>;
+  /** Export comenzi pentru contabilitate (CSV cu CUI, TVA, avans). Lipsă = backendul nu îl are. */
+  exportOrdersCsv?(): Promise<Blob>;
   getAiUsage(projectId: string): Promise<AiUsage>;
   requestAiAccess(projectId: string, body: { reason: string }): Promise<AiUsage>;
   getOrder(orderId: string): Promise<Order>;
@@ -67,6 +66,8 @@ export interface Backend {
   getInventory(): Promise<InventoryItem[]>;
   decideProcurement(orderId: string, procurementId: string, body: { decision: 'approve' | 'reject' }): Promise<Order>;
   technicalReview(orderId: string, body: { decision: 'approve' | 'request_changes'; note?: string }): Promise<Order>;
+  /** Doar backendul real: tehnicianul confirmă că a verificat un blocaj de fabricație. */
+  resolveBlocker?(orderId: string, body: { blocker: string; note: string }): Promise<Order>;
   releaseProduction(orderId: string, body: { idempotency_key: string }): Promise<Order>;
   listAccessRequests(): Promise<AccessRequest[]>;
   decideAccessRequest(requestId: string, body: { decision: 'approve' | 'reject'; extra_tokens?: number }): Promise<AccessRequest>;

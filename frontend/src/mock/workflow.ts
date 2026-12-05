@@ -191,7 +191,13 @@ export async function runWorkflow(input: RunAgentInput, out: Emitter) {
       component: 'ConfirmationDialog',
       agent: 'design',
       title: 'Confirmi schimbarea?',
-      props: { message, changes, candidate_id: cid },
+      props: {
+        message,
+        changes,
+        candidate_id: cid,
+        // doar corpurile noi sau schimbate, ca miniatura din card să arate ce se aplică
+        preview: candidate.furniture.filter((f) => JSON.stringify(f) !== JSON.stringify(p.furniture.find((o) => o.id === f.id))).map(buildFurniture),
+      },
       actions: [
         { name: 'confirm', label: 'Da, aplică', primary: true },
         { name: 'cancel', label: 'Nu, las cum e' },

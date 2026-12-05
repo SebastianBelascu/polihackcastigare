@@ -7,13 +7,11 @@ import { useApp } from '../../state/store';
 import { patchComponent, select } from '../../state/actions';
 import { dims, findPart, outlineSize } from '../../lib/model';
 import { cm } from '../../lib/room';
+import { templateOf } from '../../lib/templates';
 import { Swatch } from './Swatch';
 
-const LIMITS = {
-  width: [600, 2780],
-  height: [1600, 2780],
-  depth: [400, 700],
-} as const;
+// Limitele șablonului piesei (pat, noptieră, dulap...), aceleași ca în validarea din backend.
+const limitsOf = (kind: string) => templateOf(kind).limits;
 
 export function Inspector() {
   const selection = useApp((s) => s.selection);
@@ -120,9 +118,9 @@ function Dimensions({ furnitureId }: { furnitureId: string }) {
   };
 
   const rows: { k: 'width' | 'height' | 'depth'; label: string }[] = [
-    { k: 'width', label: 'Lățime' },
-    { k: 'height', label: 'Înălțime' },
-    { k: 'depth', label: 'Adâncime' },
+    { k: 'width', label: f.type === 'bed' ? 'Lățime cadru' : 'Lățime' },
+    { k: 'height', label: f.type === 'bed' ? 'Înălțime tăblie' : 'Înălțime' },
+    { k: 'depth', label: f.type === 'bed' ? 'Lungime cadru' : 'Adâncime' },
   ];
   return (
     <section className="inspector__sec">
@@ -135,8 +133,8 @@ function Dimensions({ furnitureId }: { furnitureId: string }) {
           </span>
           <input
             type="range"
-            min={LIMITS[k][0]}
-            max={LIMITS[k][1]}
+            min={limitsOf(f.type)[k][0]}
+            max={limitsOf(f.type)[k][1]}
             step={10}
             value={v[k]}
             disabled={busy}

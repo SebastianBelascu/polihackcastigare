@@ -221,7 +221,7 @@ function initialData(sf: A2UISurface): Record<string, unknown> {
     case 'RoomDimensionsForm':
       return { geometry: p.geometry };
     case 'WardrobeBrief':
-      return { width_mm: p.width_mm, height_mm: p.height_mm, depth_mm: p.depth_mm, doors: p.doors, shelves: p.shelves, material_id: p.material_id ?? null, back_material_id: p.back_material_id ?? null };
+      return { type: p.type ?? 'wardrobe', width_mm: p.width_mm, height_mm: p.height_mm, depth_mm: p.depth_mm, doors: p.doors, drawers: p.drawers ?? 0, shelves: p.shelves, material_id: p.material_id ?? null, back_material_id: p.back_material_id ?? null };
     default:
       return {};
   }
@@ -391,10 +391,14 @@ export async function submitSurface(surfaceId: string, name: string) {
 export async function estimate() {
   const s = get();
   if (!s.projectId || !s.snapshot) return;
+  const before = s.snapshot.estimate.status;
   try {
-    if (s.snapshot.estimate.status === 'stale' || s.snapshot.estimate.status === 'not_calculated') set({ snapshot: { ...s.snapshot, estimate: { ...s.snapshot.estimate, status: 'calculating' } } });
+    if (before === 'stale' || before === 'not_calculated') set({ snapshot: { ...s.snapshot, estimate: { ...s.snapshot.estimate, status: 'calculating' } } });
     setSnapshot(await rest('POST /estimate', () => api.estimate(s.projectId!, { expected_version_id: s.snapshot!.version_id })));
   } catch (e) {
+    // fără asta bara rămâne la „Recalculez prețul” după o eroare (de ex. cota de AI terminată)
+    const now = get().snapshot;
+    if (now?.estimate.status === 'calculating') set({ snapshot: { ...now, estimate: { ...now.estimate, status: before } } });
     handleError(e);
   }
 }
@@ -528,6 +532,15 @@ export async function payDemo() {
   } catch (e) {
     handleError(e, 'Plata nu a fost confirmată.');
   }
+}
+
+/** Pornește din nou agentul tehnic pentru documentație (după o rulare eșuată). */
+export async function retryDocumentation() {
+  const { order } = get();
+  if (!order || get().busy) return;
+  set({ order: { ...order, documentation: { ...order.documentation, status: 'running' } } });
+  await runAgent({ trigger: 'order_accepted', orderId: order.id });
+  await reloadOrder();
 }
 
 export async function reloadOrder() {

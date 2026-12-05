@@ -265,6 +265,10 @@ export interface Blocker {
   code: string;
   message: string;
   severity: 'blocking' | 'warning';
+  /** Textul exact din backend; e cheia cu care tehnicianul marchează blocajul rezolvat. */
+  source?: string;
+  /** Tehnicianul a verificat blocajul de mână; nota rămâne la pachet ca dovadă. */
+  resolved?: { note: string; at: string };
 }
 
 export interface MaterialNeed {
@@ -283,19 +287,34 @@ export interface Procurement {
   email_draft: string;
 }
 
+/** Datele de facturare și livrare ale clientului. Pentru firme: denumire + CUI (obligatorii pe factură). */
+export interface ClientDetails {
+  type?: 'person' | 'company';
+  name: string;
+  city: string;
+  phone: string;
+  email?: string;
+  street?: string;
+  county?: string;
+  postal_code?: string;
+  company_name?: string;
+  cui?: string;
+  reg_com?: string;
+}
+
 export interface Order {
   id: string;
   project_id: string;
   quote_id: string;
   version_id: string;
   created_at: string;
-  client: { name: string; city: string; phone: string };
+  client: ClientDetails;
   title: string;
   status: OrderStatus;
   total_minor: MoneyMinor;
   payment: { status: 'pending' | 'confirmed'; demo: boolean; /** avansul cerut, dacă backendul îl dă */ deposit_minor?: MoneyMinor };
   documentation: {
-    status: 'not_started' | 'running' | 'preliminary' | 'approved';
+    status: 'not_started' | 'running' | 'preliminary' | 'approved' | 'failed';
     documents: OrderDocument[];
     blockers: Blocker[];
     explanation: string | null;
@@ -304,6 +323,8 @@ export interface Order {
   materials: MaterialNeed[];
   procurement: Procurement | null;
   production_authorized: boolean;
+  /** Confirmarea comenzii (PDF), dacă backendul a generat-o. */
+  confirmation?: OrderDocument | null;
   /** PROPUNERE: geometria versiunii acceptate, pentru previzualizare în atelier. */
   furniture?: Furniture[];
   /** Doar pentru personalul firmei. Backendul nu trimite câmpul clientului. */

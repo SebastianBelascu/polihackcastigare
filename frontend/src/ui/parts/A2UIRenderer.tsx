@@ -19,6 +19,8 @@ import { setSurfaceData, submitSurface } from '../../state/actions';
 import { useApp, type SurfaceState } from '../../state/store';
 import { lei } from '../../lib/model';
 import { Swatch } from './Swatch';
+import { FurniturePreview } from '../../three/Viewer';
+import { KINDS, TEMPLATES, clamp, templateOf, type FurnitureKind } from '../../lib/templates';
 
 export function A2UISurfaceView({ surfaceId }: { surfaceId: string }) {
   const sf = useApp((s) => s.surfaces[surfaceId]);
@@ -115,32 +117,74 @@ function Body({ sf }: { sf: SurfaceState }) {
     }
     case 'WardrobeBrief': {
       const p = sf.props as unknown as WardrobeBriefProps;
-      const doors = p.door_choices ?? [1, 2, 3, 4];
+      const kind = templateOf(String(d.type ?? p.type ?? 'wardrobe')).kind;
+      const tpl = TEMPLATES[kind];
+      const kinds = (p.kinds?.length ? p.kinds : KINDS).filter((k): k is FurnitureKind => k in TEMPLATES);
       const num = (k: string, f: number) => (Number.isFinite(Number(d[k])) ? Number(d[k]) : f);
+      const room = p.room;
+      // limitele șablonului, strânse la cotele camerei (cu loc pentru fronturi)
+      const lim = {
+        width: [tpl.limits.width[0], Math.min(tpl.limits.width[1], room?.width_mm ?? Infinity)] as [number, number],
+        height: [tpl.limits.height[0], Math.min(tpl.limits.height[1], room ? room.height_mm - 20 : Infinity)] as [number, number],
+        depth: [tpl.limits.depth[0], Math.min(tpl.limits.depth[1], room ? room.depth_mm - 40 : Infinity)] as [number, number],
+      };
+      const pick = (next: FurnitureKind) => {
+        const t = TEMPLATES[next];
+        put({
+          type: next,
+          width_mm: clamp(t.defaults.width_mm, lim.width),
+          height_mm: t.defaults.height_mm,
+          depth_mm: t.defaults.depth_mm,
+          doors: t.defaults.doors,
+          drawers: t.defaults.drawers,
+          shelves: t.defaults.shelves,
+        });
+      };
+      const dims: { k: 'width_mm' | 'height_mm' | 'depth_mm'; label: string; range: [number, number] }[] = [
+        { k: 'width_mm', label: kind === 'bed' ? 'Lățime cadru' : 'Lățime', range: lim.width },
+        { k: 'height_mm', label: kind === 'bed' ? 'Înălțime tăblie' : 'Înălțime', range: lim.height },
+        { k: 'depth_mm', label: kind === 'bed' ? 'Lungime cadru' : 'Adâncime', range: lim.depth },
+      ];
+      const counts: { k: 'doors' | 'drawers' | 'shelves'; label: string; range: [number, number] }[] = [
+        { k: 'doors', label: 'Uși', range: tpl.doors },
+        { k: 'drawers', label: 'Sertare', range: tpl.drawers },
+        { k: 'shelves', label: 'Polițe', range: tpl.shelves },
+      ];
       return (
         <div className="surface__body brief">
           {p.note && <p className="muted small">{p.note}</p>}
-          <div className="grid3">
-            <NumField label="Lățime" value={num('width_mm', p.width_mm) / 10} onChange={(v) => put({ width_mm: v * 10 })} />
-            <NumField label="Înălțime" value={num('height_mm', p.height_mm) / 10} onChange={(v) => put({ height_mm: v * 10 })} />
-            <NumField label="Adâncime" value={num('depth_mm', p.depth_mm) / 10} onChange={(v) => put({ depth_mm: v * 10 })} />
-          </div>
-          <div className="brief__row">
-            <span className="brief__label" id={`${sf.surfaceId}-doors`}>Uși</span>
-            <div className="seg seg--inline" role="radiogroup" aria-labelledby={`${sf.surfaceId}-doors`}>
-              {doors.map((n) => (
-                <button key={n} type="button" role="radio" aria-checked={num('doors', p.doors) === n} className={num('doors', p.doors) === n ? 'is-on' : ''} onClick={() => put({ doors: n })}>
-                  {n}
+          {kinds.length > 1 && (
+            <div className="kinds" role="radiogroup" aria-label="Ce piesă de mobilier">
+              {kinds.map((k) => (
+                <button key={k} type="button" role="radio" aria-checked={kind === k} className={`kind ${kind === k ? 'is-on' : ''}`} onClick={() => kind !== k && pick(k)}>
+                  {TEMPLATES[k].name}
                 </button>
               ))}
             </div>
-          </div>
-          <div className="brief__row">
-            <span className="brief__label">Polițe</span>
-            <Stepper label="polițe" value={num('shelves', p.shelves)} min={0} max={p.max_shelves ?? 8} onChange={(v) => put({ shelves: v })} />
-          </div>
+          )}
+          {tpl.hint && <p className="muted small">{tpl.hint}</p>}
+          {dims.map(({ k, label, range }) => {
+            const v = clamp(num(k, k === 'width_mm' ? p.width_mm : k === 'height_mm' ? p.height_mm : p.depth_mm), range);
+            return (
+              <label key={k} className="slider">
+                <span className="slider__top">
+                  <span>{label}</span>
+                  <b>{(v / 10).toLocaleString('ro-RO', { maximumFractionDigits: 1 })} cm</b>
+                </span>
+                <input type="range" min={range[0]} max={range[1]} step={kind === 'bed' ? 100 : 10} value={v} onChange={(e) => put({ [k]: Number(e.target.value) })} />
+              </label>
+            );
+          })}
+          {counts
+            .filter(({ range }) => range[1] > 0)
+            .map(({ k, label, range }) => (
+              <div key={k} className="brief__row">
+                <span className="brief__label">{label}</span>
+                <Stepper label={label.toLowerCase()} value={clamp(num(k, tpl.defaults[k]), range)} min={range[0]} max={range[1]} onChange={(v) => put({ [k]: v })} />
+              </div>
+            ))}
           <div className="brief__group">
-            <span className="brief__label">Corp și uși</span>
+            <span className="brief__label">{kind === 'bed' || kind === 'desk' ? 'Material' : 'Corp și fronturi'}</span>
             <MaterialChoices options={p.body_options} value={String(d.material_id ?? '')} onChange={(id) => put({ material_id: id })} />
           </div>
           {p.back_options && p.back_options.length > 1 && (
@@ -211,6 +255,12 @@ function Body({ sf }: { sf: SurfaceState }) {
       return (
         <div className="surface__body">
           <p>{p.message}</p>
+          {!!p.preview?.length && (
+            <figure className="mini3d">
+              <FurniturePreview furniture={p.preview} className="mini3d__canvas" orbit />
+              <figcaption className="small muted">Propunerea, înainte s-o aplici. Trage ca s-o rotești.</figcaption>
+            </figure>
+          )}
           <ul className="changes">
             {p.changes.map((c) => (
               <li key={c}>{c}</li>
