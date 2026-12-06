@@ -1,0 +1,12 @@
+# Local environments, secrets, generated files and Python caches.
+.venv/
+.env
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+*.db
+dist/
+.env.*
+!.env.example
+*.log

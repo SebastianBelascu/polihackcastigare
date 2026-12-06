@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cotă · Direcția B: Mostre</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400..800&display=swap" rel="stylesheet">
+<style>
+/* ===== Direcția B: Mostre — luminoasă și prietenoasă, ca un showroom cu mostre de material. ===== */
+:root {
+  --bg: #F3F5F9;
+  --surface: #FFFFFF;
+  --sunk: #E7EBF2;
+  --ink: #1B2236;
+  --ink-2: #5A6378;
+  --line: #DCE1EA;
+  --accent: #C6E377;      /* fistic */
+  --accent-ink: #24320A;
+  --wood: #D4B48C;
+  --wood-2: #BC9A70;
+  --agent: #5B5BD6;
+  --agent-soft: #E7E7FB;
+  --good: #2F7A4A;
+  --bad: #D64545;
+
+  --r-s: 12px;
+  --r-m: 16px;
+  --r-l: 26px;
+  --shadow: 0 1px 2px rgba(27,34,54,.04), 0 8px 28px rgba(27,34,54,.07);
+
+  --font: 'Bricolage Grotesque', system-ui, sans-serif;
+  --display-stretch: 92%;
+  --display-weight: 720;
+}
+/* detalii proprii direcției B (specificitate mai mare decât structura comună) */
+html body .btn { border-radius: 999px; }
+html body .btn--small { border-radius: 999px; }
+html body .stepper { border-radius: 999px; }
+html body .stepper::before { background: var(--accent); border-radius: 999px; }
+html body .stepper::after { display: none; }
+html body .stepper span { padding-left: 22px; }
+html body .agent-form { border-top: 1.5px solid var(--line); border-left: 6px solid var(--agent); }
+html body .badge--est { background: #FFE7B3; color: #5C3D00; }
+html body .msg-user { background: var(--agent); }
+html body .composer { border-radius: 999px; padding: 6px 6px 6px 14px; }
+html body .mat { border-radius: var(--r-l); padding: 10px 10px 14px; }
+html body .mat i { height: 84px; border-radius: 18px; position: relative; }
+html body .mat i::after { content: ''; position: absolute; top: 8px; right: 8px; width: 12px; height: 12px; border-radius: 50%; background: var(--bg); box-shadow: inset 0 1px 2px rgba(0,0,0,.25); }
+html body .wardrobe .carcass, html body .wardrobe .shelf, html body .wardrobe .drawer { stroke-width: 0; }
+html body .wardrobe .carcass { rx: 14; }
+html body .phone .cam::after { border-color: #fff; border-radius: 22px; border-style: dashed; }
+</style>
+<style>
+/* ===== Structura comună (aceeași în ambele direcții) ===== */
+* { box-sizing: border-box; }
+body { margin: 0; font-family: var(--font); background: var(--bg); color: var(--ink); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
+h1, h2, h3, p { margin: 0; }
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--agent); outline-offset: 2px; }
+
+.page { max-width: 1180px; margin: 0 auto; padding: 56px 32px 96px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 72px; }
+.page > *, .card, .grid-2 > *, .grid-3 > * { min-width: 0; }
+.intro { display: grid; gap: 14px; max-width: 64ch; }
+.intro h1 { font-size: 52px; line-height: 1.02; font-stretch: var(--display-stretch); font-weight: var(--display-weight); letter-spacing: -0.02em; }
+.intro p { font-size: 19px; color: var(--ink-2); }
+.principles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 12px; }
+.principles div { padding: 16px; border-radius: var(--r-m); background: var(--surface); box-shadow: var(--shadow); font-size: 15px; }
+.principles strong { display: block; margin-bottom: 2px; }
+
+section { display: grid; gap: 24px; }
+section > h2 { font-size: 26px; font-stretch: var(--display-stretch); font-weight: var(--display-weight); letter-spacing: -0.01em; }
+section > p.lead { color: var(--ink-2); max-width: 64ch; margin-top: -14px; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+.card { background: var(--surface); border-radius: var(--r-l); padding: 24px; box-shadow: var(--shadow); display: grid; gap: 16px; align-content: start; }
+.card h3 { font-size: 15px; color: var(--ink-2); font-weight: 600; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+/* culori */
+.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
+.sw { border-radius: var(--r-m); overflow: hidden; background: var(--surface); box-shadow: var(--shadow); }
+.sw i { display: block; height: 84px; }
+.sw div { padding: 10px 12px; font-size: 13px; }
+.sw b { display: block; font-size: 14px; }
+.sw span { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+/* tipografie */
+.type-row { display: grid; grid-template-columns: 120px 1fr; gap: 20px; align-items: baseline; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.type-row small { color: var(--ink-2); font-size: 13px; }
+.t-display { font-size: 52px; line-height: 1.05; font-stretch: var(--display-stretch); font-weight: var(--display-weight); letter-spacing: -0.02em; }
+.t-h1 { font-size: 34px; line-height: 1.1; font-stretch: var(--display-stretch); font-weight: var(--display-weight); }
+.t-h2 { font-size: 22px; font-weight: 700; }
+.t-body { font-size: 16px; }
+.t-small { font-size: 13.5px; color: var(--ink-2); }
+.t-price { font-size: 40px; font-weight: 800; font-stretch: var(--display-stretch); letter-spacing: -0.02em; }
+
+/* butoane */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 48px; padding: 0 22px; border-radius: var(--r-m); border: 1.5px solid var(--line); background: var(--surface); font-weight: 650; font-size: 16px; cursor: pointer; transition: transform .08s, background .15s, border-color .15s; }
+.btn:hover { border-color: var(--ink-2); }
+.btn:active { transform: translateY(1px); }
+.btn--primary { background: var(--ink); border-color: var(--ink); color: #fff; }
+.btn--primary:hover { background: #000; border-color: #000; }
+.btn--accent { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn--ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
+.btn--small { height: 36px; padding: 0 14px; font-size: 14px; border-radius: var(--r-s); }
+.btn[disabled] { opacity: .4; cursor: not-allowed; }
+
+/* câmpuri */
+.field { display: grid; gap: 6px; }
+.field label { font-size: 14px; font-weight: 600; }
+.field .hint { font-size: 13px; color: var(--ink-2); }
+.input { display: flex; align-items: center; height: 52px; border-radius: var(--r-m); border: 1.5px solid var(--line); background: #fff; padding: 0 14px; gap: 8px; }
+.input input { flex: 1; border: 0; background: none; font-size: 18px; font-weight: 600; outline: none; min-width: 0; }
+.input span { color: var(--ink-2); font-size: 14px; }
+.input:focus-within { border-color: var(--agent); box-shadow: 0 0 0 4px var(--agent-soft); }
+.badge { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+.badge--est { background: var(--accent); color: var(--accent-ink); }
+.badge--agent { background: var(--agent-soft); color: var(--agent); }
+
+/* slider */
+.slider { display: grid; gap: 10px; }
+.slider-head { display: flex; justify-content: space-between; font-size: 14px; font-weight: 600; }
+.slider-head b { font-size: 18px; }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 8px; border-radius: 999px; background: linear-gradient(to right, var(--ink) var(--v, 50%), var(--sunk) var(--v, 50%)); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 28px; height: 28px; border-radius: 50%; background: var(--surface); border: 3px solid var(--ink); box-shadow: var(--shadow); cursor: grab; }
+input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: var(--surface); border: 3px solid var(--ink); }
+.ticks { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-2); }
+
+/* mostre materiale */
+.materials { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 12px; }
+.mat { display: grid; gap: 8px; padding: 8px 8px 12px; border-radius: var(--r-m); border: 1.5px solid var(--line); background: var(--surface); cursor: pointer; text-align: left; }
+.mat i { display: block; height: 70px; border-radius: calc(var(--r-m) - 4px); background: var(--c); box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+.mat i.grain { background: repeating-linear-gradient(100deg, rgba(255,255,255,.08) 0 3px, transparent 3px 9px), repeating-linear-gradient(80deg, rgba(0,0,0,.06) 0 1px, transparent 1px 13px), var(--c); }
+.mat b { font-size: 14px; padding: 0 4px; }
+.mat span { font-size: 12.5px; color: var(--ink-2); padding: 0 4px; margin-top: -6px; }
+.mat.is-on { border-color: var(--ink); box-shadow: 0 0 0 2px var(--ink); }
+
+/* segmented + stepper */
+.segmented { display: inline-flex; padding: 4px; border-radius: var(--r-m); background: var(--sunk); }
+.segmented button { border: 0; background: none; padding: 10px 18px; border-radius: calc(var(--r-m) - 4px); font-weight: 600; color: var(--ink-2); cursor: pointer; }
+.segmented button.is-on { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+
+.stepper { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); height: 48px; border-radius: var(--r-m); background: var(--sunk); overflow: hidden; }
+.stepper::before { content: ''; position: absolute; inset: 0 auto 0 0; width: var(--p, 50%);
+  background: repeating-linear-gradient(90deg, rgba(58,46,5,.5) 0 1.5px, transparent 1.5px 32px) 0 0 / 100% 40% no-repeat,
+              repeating-linear-gradient(90deg, rgba(58,46,5,.3) 0 1px, transparent 1px 8px) 0 0 / 100% 22% no-repeat, var(--accent); }
+.stepper::after { content: ''; position: absolute; top: 4px; bottom: 4px; left: calc(var(--p, 50%) - 10px); width: 22px; border-radius: 7px; background: var(--ink); }
+.stepper span { position: relative; display: flex; align-items: center; gap: 8px; padding-left: 32px; font-weight: 600; font-size: 14px; color: var(--ink-2); }
+.stepper span.done, .stepper span.now { color: var(--accent-ink); }
+.stepper span.now { font-weight: 800; }
+
+/* preț */
+.ticket { display: grid; gap: 4px; padding: 20px 22px; border-radius: var(--r-l); background: var(--surface); box-shadow: var(--shadow); }
+.ticket .top { display: flex; justify-content: space-between; align-items: baseline; }
+.ticket .t-price { font-size: 34px; }
+.ticket .meta { display: flex; justify-content: space-between; font-size: 13.5px; color: var(--ink-2); }
+.ticket .delta { color: var(--good); font-weight: 700; }
+
+/* chat */
+.chat { display: grid; gap: 14px; }
+.msg-user { justify-self: end; max-width: 80%; background: var(--ink); color: #fff; padding: 10px 14px; border-radius: 18px 18px 4px 18px; font-size: 15px; }
+.msg-agent { display: grid; gap: 4px; max-width: 92%; }
+.msg-agent .who { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: var(--agent); }
+.msg-agent .who i { width: 22px; height: 22px; border-radius: 50%; background: var(--agent-soft); display: grid; place-items: center; font-style: normal; font-size: 12px; }
+.msg-agent p { font-size: 15px; padding: 10px 14px; background: var(--surface); border-radius: 4px 18px 18px 18px; box-shadow: var(--shadow); }
+.change { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 14px; border-radius: var(--r-m); background: var(--agent-soft); font-size: 14px; }
+.change b { flex: 1; font-weight: 600; color: var(--agent); }
+.suggestions { display: flex; flex-wrap: wrap; gap: 8px; }
+.suggestion { border: 1.5px solid var(--line); background: var(--surface); border-radius: 999px; padding: 8px 14px; font-size: 14px; font-weight: 550; cursor: pointer; }
+.composer { display: flex; gap: 8px; padding: 6px; border-radius: var(--r-l); background: #fff; border: 1.5px solid var(--line); }
+.composer input { flex: 1; border: 0; outline: none; padding: 0 10px; font-size: 16px; background: none; }
+
+/* formular de la agent (A2UI) */
+.agent-form { display: grid; gap: 16px; padding: 20px; border-radius: var(--r-l); background: #fff; border: 1.5px solid var(--line); border-top: 5px solid var(--accent); }
+.agent-form header { display: flex; justify-content: space-between; align-items: center; }
+.agent-form h4 { margin: 0; font-size: 18px; }
+.agent-form .note { font-size: 14px; color: var(--ink-2); }
+.agent-form .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+/* toast, gol */
+.toast { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: var(--r-m); background: var(--ink); color: #fff; font-size: 15px; box-shadow: 0 8px 30px rgba(0,0,0,.18); }
+.toast button { margin-left: auto; background: none; border: 0; color: var(--accent); font-weight: 700; cursor: pointer; }
+.toast--bad { background: var(--bad); }
+.toast--bad button { color: #fff; }
+.empty { display: grid; gap: 12px; justify-items: center; text-align: center; padding: 36px 24px; border-radius: var(--r-l); border: 2px dashed var(--line); }
+.empty svg { width: 64px; height: 64px; }
+.empty p { color: var(--ink-2); max-width: 36ch; }
+
+/* ecran exemplu */
+.screen { display: grid; grid-template-columns: 1fr 380px; min-height: 700px; border-radius: var(--r-l); overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,.05), 0 24px 60px rgba(34,38,42,.12); background: var(--surface); }
+.screen-stage { position: relative; background: var(--sunk); display: grid; place-items: start center; padding: 84px 24px 220px; }
+.screen-stage svg { width: 92%; max-width: 440px; }
+.stage-tools { position: absolute; top: 16px; left: 16px; right: 16px; display: flex; justify-content: space-between; }
+.stage-chip { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); padding: 4px 10px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-weight: 750; font-size: 13px; }
+.stage-inspector { position: absolute; left: 16px; bottom: 16px; width: 270px; display: grid; gap: 12px; padding: 16px; border-radius: var(--r-l); background: var(--surface); box-shadow: var(--shadow); }
+.screen-side { display: grid; grid-template-rows: auto 1fr auto; border-left: 1px solid var(--line); }
+.screen-side .ticket { border-radius: 0; box-shadow: none; border-bottom: 1px solid var(--line); }
+.screen-side .chat { padding: 18px; align-content: start; }
+.screen-side footer { padding: 14px 18px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+
+/* svg dulap */
+.wardrobe .carcass { fill: var(--wood); stroke: var(--ink); stroke-width: 3; }
+.wardrobe .inside { fill: var(--wood-2); }
+.wardrobe .shelf { fill: var(--wood); stroke: var(--ink); stroke-width: 2; }
+.wardrobe .rail { stroke: #8e9398; stroke-width: 6; stroke-linecap: round; }
+.wardrobe .drawer { fill: var(--wood); stroke: var(--ink); stroke-width: 2; }
+.wardrobe .knob { fill: var(--ink); }
+.wardrobe .floor { fill: none; stroke: var(--ink-2); stroke-width: 2; stroke-dasharray: 6 6; }
+.wardrobe .dim { stroke: var(--accent-ink); stroke-width: 2; }
+.wardrobe .dimband { fill: var(--accent); }
+.wardrobe text { font: 700 15px var(--font); fill: var(--accent-ink); text-anchor: middle; }
+.wardrobe .hanger { fill: none; stroke: var(--ink-2); stroke-width: 2.5; }
+.wardrobe .cloth { fill: var(--c1); opacity: .9; }
+
+/* mobil */
+.phone { width: 360px; border-radius: 36px; padding: 12px; background: var(--ink); box-shadow: 0 24px 60px rgba(0,0,0,.2); }
+.phone-in { border-radius: 26px; overflow: hidden; background: var(--bg); display: grid; gap: 16px; padding: 22px 18px 18px; }
+.phone .cam { aspect-ratio: 3/4; border-radius: var(--r-l); background: linear-gradient(160deg, #cfd4cc, #9aa197); position: relative; overflow: hidden; }
+.phone .cam::after { content: ''; position: absolute; inset: 18%; border: 3px solid var(--accent); border-radius: 12px; }
+.phone .cam span { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 8px 12px; border-radius: 12px; background: rgba(0,0,0,.55); color: #fff; font-size: 14px; }
+.dots { display: flex; gap: 6px; justify-content: center; }
+.dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.dots i.on { background: var(--ink); width: 22px; border-radius: 4px; }
+
+@media (max-width: 900px) {
+  .grid-2, .grid-3, .principles { grid-template-columns: 1fr; }
+  .screen { grid-template-columns: 1fr; }
+  .screen-side { border-left: 0; border-top: 1px solid var(--line); }
+  .intro h1 { font-size: 38px; }
+  .page { padding: 32px 18px 64px; gap: 56px; }
+  .type-row { grid-template-columns: 1fr; gap: 2px; }
+  .t-display { font-size: 36px; }
+  .phone { width: 100%; max-width: 360px; }
+  .screen-stage { padding: 76px 16px 24px; gap: 16px; }
+  .stage-inspector { position: static; width: 100%; }
+  .stepper span { padding-left: 14px; font-size: 12px; }
+}
+body { overflow-x: hidden; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="intro">
+    <p class="t-small"><a href="index.html">← Înapoi la comparație</a></p>
+    <h1 id="dir-title">Mostre</h1>
+    <p id="dir-lead">Luminoasă și prietenoasă, construită în jurul mostrelor de material din showroom: colțuri mari, butoane rotunde, agentul are culoarea lui. Mai aproape de un magazin modern decât de un atelier.</p>
+    <div class="principles">
+      <div><strong>Mobila e vedeta</strong>Previzualizarea ocupă cea mai mare parte din ecran. Restul stă liniștit.</div>
+      <div><strong>Mâna sau agentul</strong>Tot ce face agentul se poate face și cu slidere și mostre. Chatul e o scurtătură.</div>
+      <div><strong>Fără surprize</strong>Prețul e mereu vizibil, iar orice schimbare făcută de agent se poate anula.</div>
+    </div>
+  </header>
+
+  <section>
+    <h2>Culori</h2>
+    <p class="lead">Puține și cu rol clar. Accentul apare doar pe ce ține de măsură și progres.</p>
+    <div class="swatches">
+      <div class="sw"><i style="background:var(--bg)"></i><div><b>Fundal</b><span id="hx-bg"></span></div></div>
+      <div class="sw"><i style="background:var(--surface)"></i><div><b>Suprafață</b><span id="hx-surface"></span></div></div>
+      <div class="sw"><i style="background:var(--ink)"></i><div><b>Text</b><span id="hx-ink"></span></div></div>
+      <div class="sw"><i style="background:var(--accent)"></i><div><b>Accent</b><span id="hx-accent"></span></div></div>
+      <div class="sw"><i style="background:var(--agent)"></i><div><b>Agent</b><span id="hx-agent"></span></div></div>
+      <div class="sw"><i style="background:var(--wood)"></i><div><b>Lemn</b><span id="hx-wood"></span></div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Tipografie</h2>
+    <div>
+      <div class="type-row"><small>Display 52</small><span class="t-display">Mobilă pe măsura camerei</span></div>
+      <div class="type-row"><small>Titlu 34</small><span class="t-h1">Alege mobilierul</span></div>
+      <div class="type-row"><small>Subtitlu 22</small><span class="t-h2">Finisaje și buget</span></div>
+      <div class="type-row"><small>Text 16</small><span class="t-body">Fă câteva poze din colțuri, ca să se vadă pereții, ușa și fereastra.</span></div>
+      <div class="type-row"><small>Mic 13,5</small><span class="t-small">Prețul include transportul și montajul.</span></div>
+      <div class="type-row"><small>Preț 40</small><span class="t-price">6.679 lei</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Componente</h2>
+    <div class="grid-3">
+      <div class="card">
+        <h3>Butoane</h3>
+        <div class="row"><button class="btn btn--primary">Vezi oferta</button><button class="btn">Descarcă PDF</button></div>
+        <div class="row"><button class="btn btn--accent">Confirmă cotele</button><button class="btn btn--ghost">Anulează</button></div>
+        <div class="row"><button class="btn btn--small">Rotește 90°</button><button class="btn btn--primary" disabled>Plătește</button></div>
+      </div>
+
+      <div class="card">
+        <h3>Câmp cu unitate</h3>
+        <div class="field">
+          <label for="w">Lățimea camerei <span class="badge badge--est">estimat</span></label>
+          <div class="input"><input id="w" value="420"><span>cm</span></div>
+          <span class="hint">Măsoară de la perete la perete, la nivelul podelei.</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Slider</h3>
+        <div class="slider">
+          <div class="slider-head"><span>Lățime dulap</span><b>170 cm</b></div>
+          <input type="range" min="80" max="240" value="170" style="--v:56%" oninput="this.style.setProperty('--v', ((this.value-this.min)/(this.max-this.min)*100)+'%'); this.previousElementSibling.lastElementChild.textContent=this.value+' cm'">
+          <div class="ticks"><span>80</span><span>160</span><span>240</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Mostre de material: alegi ce vezi, nu un nume din listă</h3>
+      <div class="materials" role="radiogroup" aria-label="Material">
+        <button class="mat is-on" role="radio" aria-checked="true" style="--c:#ECECE7"><i></i><b>Alb mat</b><span>PAL · 95 lei/m²</span></button>
+        <button class="mat" role="radio" aria-checked="false" style="--c:#C49A62"><i class="grain"></i><b>Stejar Sonoma</b><span>PAL · 95 lei/m²</span></button>
+        <button class="mat" role="radio" aria-checked="false" style="--c:#45484C"><i></i><b>Antracit</b><span>PAL · 95 lei/m²</span></button>
+        <button class="mat" role="radio" aria-checked="false" style="--c:#9AAA8E"><i></i><b>Verde salvie</b><span>MDF · 210 lei/m²</span></button>
+        <button class="mat" role="radio" aria-checked="false" style="--c:#2E3A55"><i></i><b>Bleumarin</b><span>MDF · 210 lei/m²</span></button>
+        <button class="mat" role="radio" aria-checked="false" style="--c:#B8864B"><i class="grain"></i><b>Stejar natur</b><span>Masiv · 620 lei/m²</span></button>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Pași (ruleta)</h3>
+        <div class="stepper"><span class="done">Camera</span><span class="now">Mobilierul</span><span>Oferta</span><span>Comanda</span></div>
+        <h3>Comutator</h3>
+        <div class="segmented"><button class="is-on">3D</button><button>Plan</button><button>Interior</button></div>
+      </div>
+      <div class="card">
+        <h3>Preț, mereu vizibil</h3>
+        <div class="ticket">
+          <div class="top"><span>Estimare</span><span class="t-price">6.679 lei</span></div>
+          <div class="meta"><span>MDF verde salvie, 2 corpuri</span><span>livrare în ~15 zile</span></div>
+          <div class="meta"><span class="delta">−412 lei față de varianta anterioară</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Chat cu agentul</h3>
+        <div class="chat">
+          <div class="msg-user">Fă dulapul mai lat și pune bară de haine</div>
+          <div class="msg-agent">
+            <div class="who"><i>D</i>Agent design</div>
+            <p>L-am lățit la 170 cm și am pus bara în compartimentul din dreapta. Sertarele au rămas jos.</p>
+          </div>
+          <div class="change"><b>Dulap: 150 → 170 cm, + bară de haine</b><button class="btn btn--small">Anulează</button></div>
+          <div class="suggestions"><button class="suggestion">Mai multe rafturi</button><button class="suggestion">Uși glisante</button><button class="suggestion">Altă culoare</button></div>
+          <div class="composer"><input placeholder="Spune ce vrei să schimbi…" aria-label="Mesaj"><button class="btn btn--primary btn--small">Trimite</button></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Formular trimis de agent (A2UI)</h3>
+        <div class="agent-form">
+          <header><h4>Confirmă dimensiunile camerei</h4><span class="badge badge--agent">de la agent</span></header>
+          <p class="note">Din poze am estimat cotele de mai jos. Mobila se face pe ele, așa că merită verificate cu ruleta.</p>
+          <div class="pair">
+            <div class="field"><label>Lățime <span class="badge badge--est">estimat</span></label><div class="input"><input value="420"><span>cm</span></div></div>
+            <div class="field"><label>Lungime <span class="badge badge--est">estimat</span></label><div class="input"><input value="360"><span>cm</span></div></div>
+          </div>
+          <div class="row"><button class="btn btn--accent">Confirmă cotele</button><button class="btn btn--ghost">Le măsor mai târziu</button></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Notificări</h3>
+        <div class="toast">Agentul a adăugat o comodă lângă fereastră.<button>Anulează</button></div>
+        <div class="toast toast--bad">Dulapul nu încape acolo: blochează ușa.<button>Am înțeles</button></div>
+      </div>
+      <div class="card">
+        <h3>Stare goală</h3>
+        <div class="empty">
+          <svg viewBox="0 0 64 64" aria-hidden="true"><rect x="10" y="8" width="44" height="50" rx="6" fill="var(--wood)" stroke="var(--ink)" stroke-width="3"/><line x1="32" y1="8" x2="32" y2="58" stroke="var(--ink)" stroke-width="3"/><circle cx="27" cy="34" r="2.5" fill="var(--ink)"/><circle cx="37" cy="34" r="2.5" fill="var(--ink)"/></svg>
+          <strong>Camera e goală</strong>
+          <p>Spune-i agentului ce mobilă vrei, de exemplu „un dulap și un birou”.</p>
+          <button class="btn btn--primary btn--small">Cere o propunere</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>În context: configuratorul</h2>
+    <p class="lead">Mobila ocupă ecranul, panoul din dreapta ține prețul, agentul și un singur buton principal.</p>
+    <div class="screen">
+      <div class="screen-stage">
+        <div class="stage-tools">
+          <div class="segmented"><button>3D</button><button>Plan</button><button class="is-on">Interior</button></div>
+          <button class="btn btn--small">Arată ușile</button>
+        </div>
+        <svg class="wardrobe" viewBox="0 0 520 420" role="img" aria-label="Dulap cu două compartimente, rafturi, bară și sertare">
+          <line class="floor" x1="20" y1="380" x2="500" y2="380"/>
+          <rect class="carcass" x="110" y="60" width="300" height="320" rx="4"/>
+          <rect class="inside" x="120" y="70" width="104" height="300"/>
+          <rect class="inside" x="234" y="70" width="166" height="300"/>
+          <rect class="shelf" x="120" y="130" width="104" height="8"/>
+          <rect class="shelf" x="120" y="190" width="104" height="8"/>
+          <rect class="shelf" x="120" y="250" width="104" height="8"/>
+          <rect class="shelf" x="120" y="310" width="104" height="8"/>
+          <rect class="shelf" x="234" y="96" width="166" height="8"/>
+          <line class="rail" x1="244" y1="122" x2="390" y2="122"/>
+          <path class="hanger" d="M270 122 l-16 20 h32 z"/><rect class="cloth" style="--c1:#7c8fa6" x="256" y="142" width="28" height="90" rx="4"/>
+          <path class="hanger" d="M310 122 l-16 20 h32 z"/><rect class="cloth" style="--c1:#c9b48a" x="296" y="142" width="28" height="110" rx="4"/>
+          <path class="hanger" d="M350 122 l-16 20 h32 z"/><rect class="cloth" style="--c1:#9aaa8e" x="336" y="142" width="28" height="80" rx="4"/>
+          <rect class="drawer" x="234" y="290" width="166" height="38" rx="3"/><rect class="knob" x="302" y="306" width="30" height="5" rx="2"/>
+          <rect class="drawer" x="234" y="330" width="166" height="38" rx="3"/><rect class="knob" x="302" y="346" width="30" height="5" rx="2"/>
+          <rect class="dimband" x="110" y="24" width="300" height="20" rx="3"/>
+          <text x="260" y="39">170 cm</text>
+        </svg>
+        <div class="stage-inspector">
+          <strong>Dulap dormitor</strong>
+          <div class="slider"><div class="slider-head"><span>Lățime</span><b>170 cm</b></div><input type="range" min="80" max="240" value="170" style="--v:56%"></div>
+          <div class="row"><button class="btn btn--small">+ Raft</button><button class="btn btn--small">+ Sertar</button><button class="btn btn--small btn--ghost">Șterge</button></div>
+        </div>
+      </div>
+      <aside class="screen-side">
+        <div class="ticket">
+          <div class="top"><span>Estimare</span><span class="t-price">6.679 lei</span></div>
+          <div class="meta"><span>MDF verde salvie</span><span>livrare în ~15 zile</span></div>
+        </div>
+        <div class="chat">
+          <div class="msg-user">Vreau bară de haine și două sertare jos</div>
+          <div class="msg-agent"><div class="who"><i>D</i>Agent design</div><p>Gata. Am pus bara în dreapta și două sertare dedesubt. În stânga au rămas patru rafturi.</p></div>
+          <div class="change"><b>+ bară, + 2 sertare</b><button class="btn btn--small">Anulează</button></div>
+          <div class="suggestions"><button class="suggestion">Uși glisante</button><button class="suggestion">Mai ieftin</button></div>
+        </div>
+        <footer>
+          <div class="composer"><input placeholder="Spune ce vrei să schimbi…" aria-label="Mesaj"><button class="btn btn--primary btn--small">Trimite</button></div>
+          <button class="btn btn--primary">Vezi oferta</button>
+        </footer>
+      </aside>
+    </div>
+  </section>
+
+  <section>
+    <h2>Pe telefon: pozele camerei</h2>
+    <p class="lead">Omul fotografiază camera cu telefonul, deci pasul ăsta e gândit întâi pentru mobil: un cadru de ghidaj și câte o instrucțiune pe ecran.</p>
+    <div class="row" style="gap:40px; align-items:flex-start">
+      <div class="phone"><div class="phone-in">
+        <div class="stepper" style="height:36px;--p:25%"><span class="now" style="padding-left:12px;font-size:12px">Camera</span><span style="font-size:12px;padding-left:20px">Mobila</span><span style="font-size:12px;padding-left:20px">Oferta</span><span style="font-size:12px;padding-left:20px">Gata</span></div>
+        <div class="cam"><span>Poza 2 din 4: colțul cu fereastra</span></div>
+        <div class="dots"><i></i><i class="on"></i><i></i><i></i></div>
+        <button class="btn btn--accent">Fă poza</button>
+        <button class="btn btn--ghost">Nu am poze, aleg forma camerei</button>
+      </div></div>
+      <div class="card" style="max-width:420px">
+        <h3>De ce așa</h3>
+        <p>O singură instrucțiune pe ecran („colțul cu fereastra”) e mai ușor de urmat decât „fă 4 poze din colțuri”. Butonul principal e jos, unde ajunge degetul mare.</p>
+      </div>
+    </div>
+  </section>
+
+</main>
+<script>
+  // afișează valorile hex din variabilele CSS
+  const cs = getComputedStyle(document.documentElement);
+  for (const k of ['bg','surface','ink','accent','agent','wood']) {
+    const el = document.getElementById('hx-' + k);
+    if (el) el.textContent = cs.getPropertyValue('--' + k).trim();
+  }
+  // mostrele și comutatoarele răspund la click
+  document.querySelectorAll('.materials, .segmented').forEach(g => g.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    g.querySelectorAll('button').forEach(x => { x.classList.toggle('is-on', x === b); if (x.hasAttribute('aria-checked')) x.setAttribute('aria-checked', x === b); });
+  }));
+</script>
+</body>
+</html>

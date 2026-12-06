@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cotă: Calm premium, ecrane</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --page: #E9E9E6;          /* fundalul galeriei, nu al aplicației */
+  --bg: #F6F6F4;            /* fundalul aplicației */
+  --surface: #FFFFFF;
+  --stone: #EEEDEA;
+  --text: #1F1F1E;
+  --text-2: #6B6A67;
+  --text-3: #9A9995;
+  --line: #E4E3DF;
+  --accent: #23413A;        /* verde brad: singurul accent */
+  --accent-hover: #1A322C;
+  --accent-soft: #E3EBE8;
+  --warn: #9A5B12;
+  --warn-soft: #F7EEDF;
+
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass-strong: rgba(255, 255, 255, 0.78);
+  --glass-border: rgba(255, 255, 255, 0.75);
+  --glass-shadow: 0 1px 1px rgba(0,0,0,.04), 0 10px 40px rgba(20, 20, 18, 0.12);
+  --blur: blur(22px) saturate(170%);
+
+  --r-xs: 8px; --r-s: 12px; --r-m: 18px; --r-l: 26px;
+  font-family: 'Geist', system-ui, -apple-system, sans-serif;
+  color: var(--text);
+  font-feature-settings: 'tnum' 1;
+  -webkit-font-smoothing: antialiased;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); }
+h1, h2, h3, h4, p { margin: 0; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- galeria ---------- */
+.gallery { max-width: 1320px; margin: 0 auto; padding: 64px 32px 120px; display: grid; gap: 96px; }
+.gallery-head { display: grid; gap: 12px; max-width: 60ch; }
+.gallery-head h1 { font-size: 44px; font-weight: 600; letter-spacing: -0.035em; line-height: 1.05; }
+.gallery-head p { font-size: 18px; line-height: 1.55; color: var(--text-2); }
+.shot { display: grid; gap: 28px; }
+.shot-caption { display: grid; gap: 6px; max-width: 62ch; }
+.shot-caption h2 { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+.shot-caption p { color: var(--text-2); line-height: 1.55; }
+.shot-row { display: flex; flex-wrap: wrap; gap: 48px; align-items: flex-start; }
+
+/* ---------- rame ---------- */
+.phone { width: 390px; height: 844px; border-radius: 54px; padding: 10px; background: #1b1b1a; box-shadow: 0 30px 80px rgba(0,0,0,.18); flex: none; }
+.phone-screen { position: relative; width: 100%; height: 100%; border-radius: 45px; overflow: hidden; background: var(--bg); }
+.statusbar { position: absolute; top: 0; left: 0; right: 0; height: 50px; display: flex; justify-content: space-between; align-items: center; padding: 6px 30px 0; font-size: 15px; font-weight: 600; z-index: 5; }
+.desktop { width: 100%; aspect-ratio: 16 / 9.6; max-height: 780px; border-radius: 18px; overflow: hidden; background: var(--bg); box-shadow: 0 30px 80px rgba(0,0,0,.14); position: relative; }
+.tablet { width: 100%; max-width: 1100px; height: 720px; border-radius: 30px; padding: 14px; background: #1b1b1a; box-shadow: 0 30px 80px rgba(0,0,0,.16); }
+.tablet-screen { width: 100%; height: 100%; border-radius: 18px; overflow: hidden; background: var(--bg); }
+
+/* ---------- elemente comune ---------- */
+.glass { background: var(--glass); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 18px; border-radius: 999px; border: 0; font-weight: 550; font-size: 15px; white-space: nowrap; transition: background .15s; }
+.btn-primary { background: var(--accent); color: #fff; }
+.btn-primary:hover { background: var(--accent-hover); }
+.btn-quiet { background: rgba(31,31,30,.06); }
+.btn-quiet:hover { background: rgba(31,31,30,.1); }
+.btn-line { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+.btn-lg { height: 54px; padding: 0 26px; font-size: 16px; }
+.btn-sm { height: 34px; padding: 0 14px; font-size: 14px; }
+.seg { display: inline-flex; padding: 4px; border-radius: 999px; gap: 2px; }
+.seg button { border: 0; background: none; height: 34px; padding: 0 16px; border-radius: 999px; font-size: 14px; font-weight: 500; color: var(--text-2); }
+.seg button.on { background: #fff; color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+.price { font-size: 26px; font-weight: 600; letter-spacing: -0.03em; }
+.muted { color: var(--text-2); }
+.small { font-size: 13.5px; }
+.wood { background-size: cover; background-position: center; }
+
+/* ---------- 1. telefon: poze ---------- */
+.viewfinder { position: absolute; inset: 0; }
+.viewfinder svg { width: 100%; height: 100%; display: block; }
+.vf-top { position: absolute; top: 58px; left: 16px; right: 16px; display: flex; justify-content: space-between; align-items: center; z-index: 3; }
+.vf-pill { padding: 10px 16px; border-radius: 999px; font-size: 14px; font-weight: 550; }
+.vf-close { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; }
+.vf-tip { position: absolute; left: 16px; right: 16px; top: 116px; padding: 16px 18px; border-radius: var(--r-m); z-index: 3; }
+.vf-tip strong { display: block; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 2px; }
+.vf-tip span { font-size: 14px; color: var(--text-2); line-height: 1.45; }
+.corner-guide { position: absolute; left: 50%; top: 52%; width: 2px; height: 210px; transform: translate(-50%, -50%); background: rgba(255,255,255,.9); box-shadow: 0 0 0 1px rgba(0,0,0,.05); z-index: 2; }
+.corner-guide::before, .corner-guide::after { content: ''; position: absolute; left: 50%; width: 14px; height: 14px; border-radius: 50%; background: #fff; transform: translateX(-50%); box-shadow: 0 2px 8px rgba(0,0,0,.2); }
+.corner-guide::before { top: -7px; } .corner-guide::after { bottom: -7px; }
+.vf-bottom { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 20px 34px; border-radius: 28px 28px 0 0; display: grid; gap: 18px; z-index: 3; }
+.thumbs { display: flex; gap: 8px; align-items: center; }
+.thumb { width: 52px; height: 52px; border-radius: 12px; overflow: hidden; position: relative; }
+.thumb svg { width: 100%; height: 100%; display: block; }
+.thumb.empty { border: 1.5px dashed rgba(31,31,30,.25); }
+.thumb .ok { position: absolute; right: 3px; bottom: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); display: grid; place-items: center; }
+.shutter-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
+.shutter { width: 76px; height: 76px; border-radius: 50%; border: 4px solid var(--text); background: transparent; display: grid; place-items: center; padding: 0; }
+.shutter::after { content: ''; width: 60px; height: 60px; border-radius: 50%; background: var(--text); }
+.link { background: none; border: 0; font-size: 14px; font-weight: 550; color: var(--text-2); padding: 8px; }
+
+/* ---------- 2. configurator ---------- */
+#scene { position: absolute; inset: 0; }
+#scene canvas { display: block; width: 100%; height: 100%; }
+.cfg-top { position: absolute; top: 18px; left: 18px; right: 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px; z-index: 3; pointer-events: none; }
+.cfg-top > * { pointer-events: auto; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 8px 16px 8px 10px; border-radius: 999px; font-weight: 600; letter-spacing: -0.02em; }
+.brand i { width: 26px; height: 26px; border-radius: 8px; background: var(--accent); display: block; }
+.steps { display: flex; gap: 4px; padding: 5px; border-radius: 999px; font-size: 14px; }
+.steps span { padding: 7px 14px; border-radius: 999px; color: var(--text-3); font-weight: 500; }
+.steps span.done { color: var(--text-2); }
+.steps span.now { background: #fff; color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+.cfg-view { position: absolute; left: 18px; top: 82px; z-index: 3; }
+.inspector { position: absolute; left: 18px; bottom: 18px; width: 320px; border-radius: var(--r-l); padding: 20px; display: grid; gap: 18px; z-index: 3; }
+.inspector header { display: flex; justify-content: space-between; align-items: baseline; }
+.inspector h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+.dims { font-size: 13.5px; color: var(--text-2); }
+.range { display: grid; gap: 10px; }
+.range-head { display: flex; justify-content: space-between; font-size: 14px; color: var(--text-2); }
+.range-head b { color: var(--text); font-weight: 600; }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; border-radius: 999px; background: linear-gradient(to right, var(--text) var(--v, 50%), rgba(31,31,30,.14) var(--v, 50%)); margin: 8px 0; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 3px 10px rgba(0,0,0,.14); }
+input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+.materials { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.mat { display: grid; gap: 6px; background: none; border: 0; padding: 0; text-align: left; }
+.mat i { display: block; aspect-ratio: 1; border-radius: 14px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); position: relative; }
+.mat.on i { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+.mat span { font-size: 12px; color: var(--text-2); line-height: 1.25; }
+.mat.on span { color: var(--text); font-weight: 550; }
+.agent { position: absolute; right: 18px; top: 82px; bottom: 112px; width: 340px; border-radius: var(--r-l); display: grid; grid-template-rows: auto 1fr auto; z-index: 3; overflow: hidden; }
+.agent header { padding: 16px 18px 10px; display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+.agent header i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.thread { padding: 6px 18px; display: flex; flex-direction: column; gap: 12px; overflow: auto; font-size: 14.5px; line-height: 1.5; }
+.me { align-self: flex-end; max-width: 85%; padding: 10px 14px; border-radius: 18px 18px 6px 18px; background: var(--text); color: #fff; }
+.bot { max-width: 92%; }
+.change { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; border-radius: 14px; background: rgba(255,255,255,.7); font-size: 13.5px; }
+.change b { flex: 1; font-weight: 550; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 0; background: rgba(255,255,255,.75); border-radius: 999px; padding: 7px 12px; font-size: 13px; font-weight: 500; box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
+.composer { margin: 10px 12px 12px; display: flex; gap: 6px; align-items: center; padding: 5px 5px 5px 16px; border-radius: 999px; background: rgba(255,255,255,.85); box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
+.composer input { flex: 1; min-width: 0; border: 0; background: none; outline: none; font: inherit; font-size: 14.5px; }
+.send { width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--accent); display: grid; place-items: center; }
+.pricebar { position: absolute; right: 18px; bottom: 18px; width: 340px; border-radius: var(--r-l); padding: 14px 14px 14px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; z-index: 3; }
+.pricebar small { display: block; font-size: 13px; color: var(--text-2); margin-top: 2px; }
+
+/* ---------- 3. partener ---------- */
+.share { position: absolute; inset: 0; overflow: auto; padding: 60px 18px 28px; display: grid; gap: 18px; align-content: start; }
+.share-from { display: flex; align-items: center; gap: 12px; }
+.avatar { width: 40px; height: 40px; border-radius: 50%; background: #D9D3C7; display: grid; place-items: center; font-weight: 600; font-size: 15px; }
+.share-from p { font-size: 15px; line-height: 1.35; }
+.share h2 { font-size: 26px; font-weight: 600; letter-spacing: -0.03em; line-height: 1.15; }
+.variants { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.variant { border: 0; padding: 0; background: var(--surface); border-radius: var(--r-m); overflow: hidden; text-align: left; box-shadow: 0 0 0 1px var(--line); }
+.variant img { display: block; width: 100%; aspect-ratio: 4 / 5; object-fit: cover; background: var(--stone); }
+.variant div { padding: 10px 12px 12px; display: grid; gap: 1px; }
+.variant b { font-weight: 600; font-size: 15px; }
+.variant span { font-size: 13px; color: var(--text-2); }
+.variant.on { box-shadow: 0 0 0 2px var(--accent); }
+.diff { padding: 14px 16px; border-radius: var(--r-m); background: var(--surface); display: grid; gap: 8px; font-size: 14.5px; }
+.diff-row { display: flex; justify-content: space-between; }
+.note { display: grid; gap: 6px; padding: 14px 16px; border-radius: var(--r-m); background: var(--surface); }
+.note-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
+.note-head i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.share-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; position: sticky; bottom: 0; padding-top: 6px; }
+
+/* ---------- 4. atelier ---------- */
+.shop { display: grid; grid-template-columns: 340px 1fr; height: 100%; }
+.shop aside { border-right: 1px solid var(--line); padding: 26px 18px; display: grid; gap: 10px; align-content: start; background: var(--surface); }
+.shop aside h2 { font-size: 26px; font-weight: 600; letter-spacing: -0.03em; padding: 0 8px 10px; }
+.order { border: 0; text-align: left; padding: 16px; border-radius: var(--r-m); background: none; display: grid; gap: 4px; }
+.order b { font-size: 18px; font-weight: 600; }
+.order span { font-size: 15px; color: var(--text-2); }
+.order.on { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
+.status { justify-self: start; margin-top: 6px; padding: 4px 10px; border-radius: 999px; font-size: 13.5px; font-weight: 550; }
+.status.ok { background: var(--accent-soft); color: var(--accent); }
+.status.wait { background: var(--warn-soft); color: var(--warn); }
+.status.idle { background: var(--stone); color: var(--text-2); }
+.shop main { padding: 28px 32px; display: grid; gap: 22px; align-content: start; overflow: auto; }
+.shop-head { display: grid; grid-template-columns: 160px 1fr; gap: 22px; align-items: center; }
+.shop-head img { width: 160px; height: 160px; object-fit: cover; border-radius: var(--r-m); background: var(--stone); }
+.shop-head h3 { font-size: 28px; font-weight: 600; letter-spacing: -0.03em; }
+.shop-head p { font-size: 17px; color: var(--text-2); margin-top: 4px; }
+.checklist { display: grid; gap: 2px; background: var(--surface); border-radius: var(--r-m); padding: 6px 0; }
+.check { display: grid; grid-template-columns: 34px 1fr auto; gap: 12px; align-items: center; padding: 14px 18px; font-size: 17px; }
+.check + .check { border-top: 1px solid var(--line); }
+.tick { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; }
+.tick.ok { background: var(--accent); }
+.tick.wait { background: var(--warn-soft); }
+.check small { display: block; font-size: 14.5px; color: var(--text-2); margin-top: 2px; }
+.shop-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+
+@media (max-width: 760px) {
+  .gallery { padding: 32px 14px 80px; }
+  .phone { width: 100%; max-width: 390px; height: 800px; border-radius: 48px; }
+  .phone-screen { border-radius: 40px; }
+  .shot-row { gap: 32px; }
+  .desktop { aspect-ratio: auto; height: 900px; }
+  .agent, .pricebar { width: auto; left: 18px; }
+  .agent { top: auto; bottom: 112px; height: 260px; }
+  .inspector { display: none; }
+  .steps { display: none; }
+  .tablet { height: auto; }
+  .shop { grid-template-columns: 1fr; }
+  .shop aside { display: none; }
+  .shop main { padding: 20px 16px; }
+  .shop-head { grid-template-columns: 96px 1fr; }
+  .shop-head img { width: 96px; height: 96px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<main class="gallery">
+
+  <header class="gallery-head">
+    <h1>Calm premium</h1>
+    <p>Patru ecrane pentru Andreea și Radu, care și-au luat apartament și vor dulapuri pe măsură, și pentru Gheorghe, care le face. Interfața stă deoparte: mobila și materialele sunt cele care se văd.</p>
+  </header>
+
+  <!-- 1. Poze pe telefon -->
+  <section class="shot">
+    <div class="shot-caption">
+      <h2>1. Pozele camerei, pe telefon</h2>
+      <p>O singură instrucțiune odată și un ghidaj pe colț. Controalele de sticlă stau peste imagine fără s-o acopere. Fără poze se poate merge mai departe, dar varianta asta e cea ușoară.</p>
+    </div>
+    <div class="shot-row">
+      <div class="phone"><div class="phone-screen">
+        <div class="statusbar"><span>19:42</span><span>●●● 5G</span></div>
+        <div class="viewfinder">
+          <svg viewBox="0 0 370 824" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+            <defs>
+              <linearGradient id="wl" x1="0" x2="1"><stop offset="0" stop-color="#d9d6cf"/><stop offset="1" stop-color="#ebe8e2"/></linearGradient>
+              <linearGradient id="wr" x1="0" x2="1"><stop offset="0" stop-color="#f1efea"/><stop offset="1" stop-color="#e2dfd8"/></linearGradient>
+              <linearGradient id="fl" y1="0" y2="1"><stop offset="0" stop-color="#c9b393"/><stop offset="1" stop-color="#a88d69"/></linearGradient>
+              <linearGradient id="win" x1="0" x2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e9f0f2"/></linearGradient>
+              <radialGradient id="glow" cx=".3" cy=".45" r=".6"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+            </defs>
+            <polygon points="0,0 185,120 185,560 0,760" fill="url(#wl)"/>
+            <polygon points="185,120 370,40 370,700 185,560" fill="url(#wr)"/>
+            <polygon points="0,760 185,560 370,700 370,824 0,824" fill="url(#fl)"/>
+            <polygon points="40,230 140,270 140,470 40,500" fill="url(#win)"/>
+            <polyline points="90,250 90,485" stroke="#d7dbdc" stroke-width="4" fill="none"/>
+            <polygon points="250,300 320,280 320,640 250,600" fill="#e9e6df" stroke="#d3cfc7" stroke-width="2"/>
+            <rect width="370" height="824" fill="url(#glow)"/>
+            <g stroke="#9b8261" stroke-opacity=".35" stroke-width="1.5"><line x1="0" y1="800" x2="185" y2="590"/><line x1="90" y1="824" x2="210" y2="580"/><line x1="200" y1="824" x2="250" y2="600"/><line x1="320" y1="824" x2="300" y2="630"/></g>
+          </svg>
+        </div>
+        <div class="corner-guide" aria-hidden="true"></div>
+        <div class="vf-top">
+          <button class="vf-close glass" aria-label="Închide"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M1 1l12 12M13 1L1 13" stroke="#1f1f1e" stroke-width="2" stroke-linecap="round"/></svg></button>
+          <span class="vf-pill glass">Poza 2 din 4</span>
+          <span style="width:40px"></span>
+        </div>
+        <div class="vf-tip glass">
+          <strong>Colțul cu fereastra</strong>
+          <span>Stai în colțul opus și prinde în cadru podeaua și tavanul. Linia albă trebuie să cadă pe colț.</span>
+        </div>
+        <div class="vf-bottom glass">
+          <div class="thumbs" aria-label="Poze făcute">
+            <div class="thumb"><svg viewBox="0 0 52 52"><rect width="52" height="52" fill="#e7e4dd"/><polygon points="0,36 26,30 52,38 52,52 0,52" fill="#b49b78"/><rect x="30" y="10" width="12" height="20" fill="#f6f6f4"/></svg><span class="ok"><svg width="9" height="9" viewBox="0 0 10 10"><path d="M1.5 5.2l2.3 2.3L8.5 2.5" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg></span></div>
+            <div class="thumb empty"></div><div class="thumb empty"></div><div class="thumb empty"></div>
+          </div>
+          <div class="shutter-row">
+            <button class="link" style="justify-self:start">Nu am poze acum</button>
+            <button class="shutter" aria-label="Fă poza"></button>
+            <span></span>
+          </div>
+        </div>
+      </div></div>
+    </div>
+  </section>
+
+  <!-- 2. Configurator -->
+  <section class="shot">
+    <div class="shot-caption">
+      <h2>2. Configuratorul</h2>
+      <p>Camera și dulapul ocupă tot ecranul. Panourile de sticlă plutesc deasupra: stânga, ce modifici cu mâna; dreapta, ce ceri agentului; jos, prețul. Rotește scena cu mouse-ul și încearcă materialele și butonul Interior.</p>
+    </div>
+    <div class="desktop">
+      <div id="scene"></div>
+
+      <div class="cfg-top">
+        <div class="brand glass"><i></i>cotă</div>
+        <nav class="steps glass" aria-label="Pași"><span class="done">Camera</span><span class="now">Mobilierul</span><span>Oferta</span><span>Comanda</span></nav>
+        <button class="btn btn-quiet glass" style="background:var(--glass)">Trimite partenerului</button>
+      </div>
+
+      <div class="cfg-view"><div class="seg glass" role="radiogroup" aria-label="Vedere">
+        <button class="on" data-view="closed">Dulap</button><button data-view="open">Interior</button>
+      </div></div>
+
+      <div class="inspector glass">
+        <header><h3>Dulap dormitor</h3><span class="dims" id="dims">170 × 60 × 220 cm</span></header>
+        <div class="range">
+          <div class="range-head"><span>Lățime</span><b id="wval">170 cm</b></div>
+          <input id="wrange" type="range" min="100" max="240" step="10" value="170" style="--v:50%" aria-label="Lățimea dulapului">
+        </div>
+        <div class="range">
+          <div class="range-head"><span>Material</span><b id="mname">Stejar natur</b></div>
+          <div class="materials" role="radiogroup" aria-label="Material">
+            <button class="mat on" data-mat="oak"><i class="wood" data-tex="oak"></i><span>Stejar natur</span></button>
+            <button class="mat" data-mat="walnut"><i class="wood" data-tex="walnut"></i><span>Nuc</span></button>
+            <button class="mat" data-mat="white"><i class="wood" data-tex="white"></i><span>Alb mat</span></button>
+            <button class="mat" data-mat="sage"><i class="wood" data-tex="sage"></i><span>Verde salvie</span></button>
+          </div>
+        </div>
+      </div>
+
+      <aside class="agent glass" aria-label="Asistentul de design">
+        <header><i></i>Asistentul</header>
+        <div class="thread">
+          <div class="me">Vreau un dulap pe peretele ăsta, cu bară de haine și câteva sertare</div>
+          <div class="bot">Am pus un dulap de 170 cm, lipit de perete. În dreapta ai bară de haine și două sertare jos, în stânga patru rafturi. Apasă Interior ca să le vezi.</div>
+          <div class="change"><b>Dulap 170 cm adăugat</b><button class="btn btn-sm btn-quiet">Anulează</button></div>
+          <div class="chips"><button class="chip">Mai ieftin</button><button class="chip">Uși glisante</button><button class="chip">Mai multe sertare</button></div>
+        </div>
+        <div class="composer"><input placeholder="Spune ce vrei să schimbi" aria-label="Mesaj către asistent"><button class="send" aria-label="Trimite"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+      </aside>
+
+      <div class="pricebar glass">
+        <div><span class="price" id="price">6.680 lei</span><small>cu montaj, gata în 15 zile</small></div>
+        <button class="btn btn-primary btn-lg">Vezi oferta</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 + 4 -->
+  <section class="shot">
+    <div class="shot-caption">
+      <h2>3. Propunerea trimisă partenerului</h2>
+      <p>Decizia se ia în doi. Radu primește un link, vede cele două variante una lângă alta, diferența de preț pe înțelesul lui și ce a spus Andreea. Poate alege sau poate cere o schimbare, fără cont.</p>
+    </div>
+    <div class="shot-row">
+      <div class="phone"><div class="phone-screen">
+        <div class="statusbar"><span>21:07</span><span>●●● 5G</span></div>
+        <div class="share">
+          <div class="share-from"><span class="avatar">A</span><p><b>Andreea</b> ți-a trimis două variante pentru dormitor</p></div>
+          <h2>Care îți place mai mult?</h2>
+          <div class="variants" role="radiogroup" aria-label="Variante">
+            <button class="variant on"><img id="shotA" alt="Varianta A, dulap din stejar natur"><div><b>Stejar natur</b><span>6.680 lei</span></div></button>
+            <button class="variant"><img id="shotB" alt="Varianta B, dulap alb mat"><div><b>Alb mat</b><span>4.930 lei</span></div></button>
+          </div>
+          <div class="diff">
+            <div class="diff-row"><span class="muted">Diferență</span><b>1.750 lei</b></div>
+            <div class="diff-row"><span class="muted">Gata în</span><b>15 zile, ambele</b></div>
+            <p class="small muted">Stejarul e mai cald și se zgârie mai greu. Albul face camera să pară mai mare.</p>
+          </div>
+          <div class="note">
+            <div class="note-head"><i></i>Andreea, acum 5 minute</div>
+            <p>Mie îmi place stejarul, dar e mai scump. Tu ce zici?</p>
+          </div>
+          <div class="share-actions">
+            <button class="btn btn-line btn-lg">Cer o schimbare</button>
+            <button class="btn btn-primary btn-lg">Aleg stejarul</button>
+          </div>
+        </div>
+      </div></div>
+    </div>
+  </section>
+
+  <section class="shot">
+    <div class="shot-caption">
+      <h2>4. Atelierul lui Gheorghe, pe tabletă</h2>
+      <p>Text mare, cuvinte de atelier, o singură listă de verificat. Agentul a pregătit tot; Gheorghe doar decide.</p>
+    </div>
+    <div>
+        <div class="tablet"><div class="tablet-screen"><div class="shop">
+          <aside>
+            <h2>Comenzi</h2>
+            <button class="order on"><b>Dulap dormitor</b><span>Andreea Pop, Cluj-Napoca</span><span class="status wait">Așteaptă MDF</span></button>
+            <button class="order"><b>Bibliotecă living</b><span>Mihai Ionescu, Florești</span><span class="status ok">Gata de tăiat</span></button>
+            <button class="order"><b>Birou și comodă</b><span>Ioana Rus, Cluj-Napoca</span><span class="status idle">În montaj</span></button>
+          </aside>
+          <main>
+            <div class="shop-head">
+              <img id="shotC" alt="Dulapul comandat">
+              <div><h3>Dulap dormitor</h3><p>170 × 60 × 220 cm, stejar natur<br>Livrare promisă pe 22 decembrie</p></div>
+            </div>
+            <div class="checklist">
+              <div class="check"><span class="tick ok"><svg width="13" height="13" viewBox="0 0 10 10"><path d="M1.5 5.2l2.3 2.3L8.5 2.5" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg></span><div>Plătit<small>6.680 lei, pe 5 decembrie</small></div><span></span></div>
+              <div class="check"><span class="tick ok"><svg width="13" height="13" viewBox="0 0 10 10"><path d="M1.5 5.2l2.3 2.3L8.5 2.5" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg></span><div>Lista de tăiere și fișierul CNC<small>34 de piese, 16 m² de placă</small></div><button class="btn btn-sm btn-quiet">Deschide</button></div>
+              <div class="check"><span class="tick wait"><svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" stroke="#9A5B12" stroke-width="1.6" fill="none"/><path d="M6 3.6V6l1.6 1" stroke="#9A5B12" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg></span><div>Plăci de stejar: lipsesc 10 m²<small>Asistentul a comandat de la Depozitul Nord. Vin mâine la 9.</small></div><button class="btn btn-sm btn-quiet">Vezi emailul</button></div>
+            </div>
+            <div class="shop-actions">
+              <button class="btn btn-primary btn-lg" disabled style="opacity:.45">Pornește tăierea</button>
+              <button class="btn btn-line btn-lg">Sună clientul</button>
+            </div>
+            <p class="small muted">Tăierea se poate porni după ce intră plăcile în stoc.</p>
+          </main>
+        </div></div></div>
+    </div>
+  </section>
+
+</main>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- texturi de material, generate (în aplicație vin poze reale) ----------
+const MATS = {
+  oak:    { name: 'Stejar natur', base: '#C9A57A', dark: '#9C7A52', light: '#DDBF97', price: 6680 },
+  walnut: { name: 'Nuc',          base: '#7A5638', dark: '#523722', light: '#94704F', price: 7420 },
+  white:  { name: 'Alb mat',      base: '#EFEEEA', dark: '#E2E0DA', light: '#F7F6F3', price: 4930, flat: true },
+  sage:   { name: 'Verde salvie', base: '#A3AF98', dark: '#94A089', light: '#B2BDA7', price: 5860, flat: true },
+};
+
+function rand(seed) { return () => (seed = (seed * 16807) % 2147483647) / 2147483647; }
+
+function woodCanvas(m, w = 512, h = 512, planks = 0) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  g.fillStyle = m.base; g.fillRect(0, 0, w, h);
+  const r = rand(7);
+  if (m.flat) { // vopsit / melaminat: doar un grăunte foarte fin
+    for (let i = 0; i < 9000; i++) { g.fillStyle = `rgba(0,0,0,${r() * 0.035})`; g.fillRect(r() * w, r() * h, 1, 1); }
+    return c;
+  }
+  for (let i = 0; i < 170; i++) {
+    const y0 = r() * h, amp = 2 + r() * 6, freq = 0.004 + r() * 0.01, phase = r() * 10;
+    g.strokeStyle = r() > 0.5 ? m.dark : m.light;
+    g.globalAlpha = 0.08 + r() * 0.22; g.lineWidth = 0.6 + r() * 2.2;
+    g.beginPath();
+    for (let x = 0; x <= w; x += 6) { const y = y0 + Math.sin(x * freq + phase) * amp + Math.sin(x * freq * 3.1) * amp * 0.25; x ? g.lineTo(x, y) : g.moveTo(x, y); }
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+  if (planks) { g.fillStyle = 'rgba(60,40,20,.25)'; for (let y = 0; y < h; y += h / planks) g.fillRect(0, y, w, 2); }
+  return c;
+}
+
+// mostrele din inspector
+document.querySelectorAll('[data-tex]').forEach((el) => {
+  el.style.backgroundImage = `url(${woodCanvas(MATS[el.dataset.tex], 160, 160).toDataURL()})`;
+});
+
+// ---------- scena ----------
+const host = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.82;
+host.appendChild(renderer.domElement);
+// randare doar când se schimbă ceva (rotire, material, lățime)
+let dirty = true;
+const redraw = () => { dirty = true; };
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#ECEBE7');
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.45;
+
+const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 50);
+camera.position.set(2.6, 1.75, 4.6);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(-0.15, 1.05, -0.6);
+controls.enableDamping = true;
+controls.minDistance = 2.5; controls.maxDistance = 8;
+controls.maxPolarAngle = Math.PI / 2.05;
+controls.minAzimuthAngle = -0.6; controls.maxAzimuthAngle = 1.1;
+
+// lumină de fereastră din stânga + ambient moale
+scene.add(new THREE.HemisphereLight('#ffffff', '#d8cfc2', 0.35));
+const sun = new THREE.DirectionalLight('#fff3e2', 2.0);
+sun.position.set(-4, 4.5, 2.5);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.radius = 6;
+sun.shadow.bias = -0.0005;
+Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -2 });
+scene.add(sun);
+
+// podea parchet
+const floorTex = new THREE.CanvasTexture(woodCanvas({ base: '#CDB494', dark: '#AE9070', light: '#E0CCB0' }, 1024, 1024, 8));
+floorTex.colorSpace = THREE.SRGBColorSpace; floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping; floorTex.repeat.set(2, 2);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.75 }));
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+
+// pereți
+const wallMat = new THREE.MeshStandardMaterial({ color: '#E9E7E2', roughness: 0.95 });
+const back = new THREE.Mesh(new THREE.BoxGeometry(6, 2.7, 0.1), wallMat); back.position.set(0.2, 1.35, -1.25); back.receiveShadow = true; scene.add(back);
+const left = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.7, 5), wallMat); left.position.set(-2.4, 1.35, 1.2); left.receiveShadow = true; scene.add(left);
+const plinthMat = new THREE.MeshStandardMaterial({ color: '#E9E7E2', roughness: 0.8 });
+const p1 = new THREE.Mesh(new THREE.BoxGeometry(6, 0.08, 0.02), plinthMat); p1.position.set(0.2, 0.04, -1.19); scene.add(p1);
+// fereastra (doar lumină)
+const win = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.4), new THREE.MeshBasicMaterial({ color: '#FFFFFF' }));
+win.position.set(-2.34, 1.55, 1.3); win.rotation.y = Math.PI / 2; scene.add(win);
+
+// ---------- dulapul parametric ----------
+const T = 0.018;
+let state = { w: 1.7, mat: 'oak', open: false };
+const wardrobe = new THREE.Group(); scene.add(wardrobe);
+const texCache = {};
+function matFor(key, rotate = false) {
+  const id = key + (rotate ? 'r' : '');
+  if (!texCache[id]) {
+    const t = new THREE.CanvasTexture(woodCanvas(MATS[key], 512, 512));
+    t.colorSpace = THREE.SRGBColorSpace;
+    if (rotate) { t.center.set(.5, .5); t.rotation = Math.PI / 2; }
+    texCache[id] = t;
+  }
+  return new THREE.MeshStandardMaterial({ map: texCache[id], roughness: MATS[key].flat ? 0.6 : 0.55 });
+}
+const metal = new THREE.MeshStandardMaterial({ color: '#2a2a28', metalness: 0.6, roughness: 0.35 });
+const inside = new THREE.MeshStandardMaterial({ color: '#E8E4DC', roughness: 0.8 });
+
+function box(w, h, d, x, y, z, material) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; wardrobe.add(m); return m;
+}
+
+function build() {
+  wardrobe.clear();
+  redraw();
+  const W = state.w, H = 2.2, D = 0.6, plinth = 0.08;
+  const body = matFor(state.mat, true);
+  const front = matFor(state.mat);
+  const x0 = -1.2 + W / 2; // lipit de colțul din stânga al peretelui
+  wardrobe.position.set(x0 - 0.35, 0, -1.2 + D / 2);
+  // carcasa
+  box(T, H, D, -W / 2 + T / 2, H / 2, 0, body);
+  box(T, H, D, W / 2 - T / 2, H / 2, 0, body);
+  box(W, T, D, 0, H - T / 2, 0, body);
+  box(W, T, D, 0, plinth + T / 2, 0, body);
+  box(W, plinth, D - 0.05, 0, plinth / 2, -0.02, body);
+  box(W - 2 * T, H - plinth - T, 0.006, 0, (H + plinth) / 2, -D / 2 + 0.003, inside);
+  // interior: stânga rafturi, dreapta bară + sertare
+  const split = -W / 2 + W * 0.36;
+  box(T, H - plinth - 2 * T, D - 0.02, split, (H + plinth) / 2, 0, body);
+  const lw = split - (-W / 2 + T), lx = (-W / 2 + T + split) / 2;
+  for (let i = 1; i <= 4; i++) box(lw - 0.004, T, D - 0.04, lx, plinth + i * 0.4, 0.01, body);
+  const rw = W / 2 - T - split - T / 2, rx = split + T / 2 + rw / 2;
+  box(rw, T, D - 0.04, rx, H - 0.28, 0.01, body);
+  const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, rw - 0.02, 16), metal);
+  rail.rotation.z = Math.PI / 2; rail.position.set(rx, H - 0.36, 0); wardrobe.add(rail);
+  for (let i = 0; i < 2; i++) {
+    box(rw - 0.006, 0.19, 0.018, rx, plinth + T + 0.1 + i * 0.2, D / 2 - 0.03, front);
+    box(0.16, 0.012, 0.014, rx, plinth + T + 0.14 + i * 0.2, D / 2 - 0.012, metal);
+  }
+  // uși
+  const doors = 3, dw = W / doors;
+  for (let i = 0; i < doors; i++) {
+    const m = new THREE.MeshStandardMaterial({ map: front.map, roughness: front.roughness, transparent: true, opacity: state.open ? 0.12 : 1, depthWrite: !state.open });
+    const door = box(dw - 0.004, H - plinth - 0.006, 0.018, -W / 2 + dw * (i + 0.5), (H + plinth) / 2, D / 2 + 0.009, m);
+    door.castShadow = !state.open;
+    if (!state.open) {
+      const hx = -W / 2 + dw * (i + 0.5) + (i % 2 ? -1 : 1) * (dw / 2 - 0.05);
+      box(0.012, 0.34, 0.016, hx, 1.12, D / 2 + 0.026, metal);
+    }
+  }
+}
+build();
+
+function resize() {
+  const { clientWidth: w, clientHeight: h } = host;
+  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  redraw();
+}
+new ResizeObserver(resize).observe(host); resize();
+controls.addEventListener('change', redraw);
+renderer.setAnimationLoop(() => {
+  if (controls.update() || dirty) { renderer.render(scene, camera); dirty = false; }
+});
+
+// ---------- controale ----------
+const fmt = (n) => new Intl.NumberFormat('ro-RO').format(n) + ' lei';
+function updatePrice() {
+  const p = Math.round(MATS[state.mat].price * (0.55 + 0.45 * state.w / 1.7) / 10) * 10;
+  document.getElementById('price').textContent = fmt(p);
+}
+const wr = document.getElementById('wrange');
+wr.addEventListener('input', () => {
+  const cm = Number(wr.value);
+  state.w = cm / 100; build(); updatePrice();
+  wr.style.setProperty('--v', ((cm - wr.min) / (wr.max - wr.min)) * 100 + '%');
+  document.getElementById('wval').textContent = cm + ' cm';
+  document.getElementById('dims').textContent = `${cm} × 60 × 220 cm`;
+});
+document.querySelectorAll('.mat').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('.mat').forEach((x) => x.classList.toggle('on', x === b));
+  state.mat = b.dataset.mat; build(); updatePrice();
+  document.getElementById('mname').textContent = MATS[state.mat].name;
+}));
+document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-view]').forEach((x) => x.classList.toggle('on', x === b));
+  state.open = b.dataset.view === 'open'; build();
+}));
+document.querySelectorAll('.variant').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('.variant').forEach((x) => x.classList.toggle('on', x === b));
+}));
+
+// ---------- capturi pentru ecranele 3 și 4, din aceeași scenă ----------
+function snapshot(mat, w = 420, h = 525) {
+  const prev = { ...state }, size = renderer.getSize(new THREE.Vector2());
+  state.mat = mat; state.open = false; build();
+  const cam = camera.clone(); cam.aspect = w / h; cam.position.set(1.6, 1.5, 3.7); cam.lookAt(-0.55, 1.05, -0.9); cam.updateProjectionMatrix();
+  renderer.setSize(w, h, false); renderer.render(scene, cam);
+  const url = renderer.domElement.toDataURL('image/jpeg', 0.9);
+  state = prev; build(); renderer.setSize(size.x, size.y, false);
+  return url;
+}
+requestAnimationFrame(() => {
+  document.getElementById('shotA').src = snapshot('oak');
+  document.getElementById('shotB').src = snapshot('white');
+  document.getElementById('shotC').src = snapshot('oak', 320, 320);
+  resize();
+});
+</script>
+</body>
+</html>
