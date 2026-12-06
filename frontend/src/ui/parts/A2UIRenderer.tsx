@@ -15,8 +15,12 @@ import type {
   WardrobeBriefProps,
   KitchenBriefProps,
   KitchenAppliance,
+  PlacePickerProps,
 } from '../../contract/a2ui';
-import { APPLIANCE_RO, MIN_KITCHEN_MM, MODULE_RO, kitchenModules } from '../../lib/kitchen';
+import { RoomPlan } from './RoomPlan';
+import { walls as roomWalls } from '../../lib/room';
+import { APPLIANCE_RO, ISLAND_RANGE, LAYOUT_RO, MIN_KITCHEN_MM, MODULE_RO, UPPER_RO, kitchenData, kitchenOrder, kitchenPlan, neighbours, wallMax, type KitchenLayout, type KitchenPiece, type UpperStyle } from '../../lib/kitchen';
+import { placeData, type PlaceSpot } from '../../lib/place';
 import { ROUNDABLE } from '../../lib/catalogParts';
 import type { RoomGeometry } from '../../contract/snapshot';
 import { setSurfaceData, submitSurface } from '../../state/actions';
@@ -49,9 +53,11 @@ export function A2UISurfaceView({ surfaceId }: { surfaceId: string }) {
     >
       <header className="surface__head">
         <h4>{sf.title ?? sf.component}</h4>
-        <span className="tag" title={`Interfață generată de agent prin A2UI: ${sf.component}`}>
-          A2UI
-        </span>
+        {useApp.getState().role === 'staff' && (
+          <span className="tag" title={`Interfață generată de agent prin A2UI: ${sf.component}`}>
+            A2UI
+          </span>
+        )}
       </header>
       <Body sf={sf} />
       {sf.actions.length > 0 && (
@@ -237,27 +243,114 @@ function Body({ sf }: { sf: SurfaceState }) {
         </div>
       );
     }
+    case 'PlacePicker': {
+      const p = sf.props as unknown as PlacePickerProps;
+      const ws = roomWalls(p.geometry.outline_mm);
+      const spots = placeData(d).spots;
+      const active = d.active == null ? (spots.at(-1)?.wall_index ?? null) : Number(d.active);
+      const cur = spots.find((s) => s.wall_index === active) ?? null;
+      const w = cur ? ws[cur.wall_index] : null;
+      const save = (next: PlaceSpot[], act: number | null) => put({ spots: next, active: act });
+      const edit = (patch: Partial<PlaceSpot>) => cur && save(spots.map((s) => (s.wall_index === cur.wall_index ? { ...s, ...patch } : s)), cur.wall_index);
+      const onPick = (wi: number, o: number) =>
+        save(spots.some((s) => s.wall_index === wi) ? spots.map((s) => (s.wall_index === wi ? { ...s, offset_mm: o } : s)) : [...spots, { wall_index: wi, offset_mm: o, width_mm: null }], wi);
+      const remove = (wi: number) => {
+        const next = spots.filter((s) => s.wall_index !== wi);
+        save(next, active === wi ? (next.at(-1)?.wall_index ?? null) : active);
+      };
+      const onToggle = (wi: number) => (spots.some((s) => s.wall_index === wi) ? remove(wi) : onPick(wi, 0));
+      return (
+        <div className="surface__body brief place">
+          {p.note && <p className="muted small">{p.note}</p>}
+          {!p.request && (
+            <label className="field field-block">
+              <span>Ce pun acolo?</span>
+              <input type="text" value={String(d.request ?? '')} placeholder="ex. un blat lângă bucătărie, un raft suspendat" onChange={(e) => put({ request: e.target.value })} />
+            </label>
+          )}
+          <RoomPlan g={p.geometry} furniture={p.furniture} pick={{ spots: spots.map((s) => ({ wall: s.wall_index, offset: s.offset_mm, width: s.width_mm })), active, onPick, onToggle }} />
+          {spots.length ? (
+            <div className="place__spots" role="radiogroup" aria-label="Pereții aleși">
+              {spots.map((s) => (
+                <span key={s.wall_index} role="radio" aria-checked={s.wall_index === active} tabIndex={0} className={`place__spot ${s.wall_index === active ? 'is-on' : ''}`} onClick={() => put({ active: s.wall_index })} onKeyDown={(e) => e.key === 'Enter' && put({ active: s.wall_index })}>
+                  Peretele {s.wall_index + 1}
+                  <span
+                    className="x"
+                    role="button"
+                    aria-label={`Scoate peretele ${s.wall_index + 1}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      remove(s.wall_index);
+                    }}
+                  >
+                    ×
+                  </span>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="small muted">Dă clic pe un perete, în punctul de unde vrei să înceapă piesa. Poți alege mai mulți pereți; clic pe numărul unui perete îl adaugă sau îl scoate.</p>
+          )}
+          {w && cur && (
+            <>
+              <p className="small">
+                <span className="place__where">
+                  Peretele {w.index + 1} ({Math.round(w.length / 10)} cm), de la {Math.round(cur.offset_mm / 10)} cm față de colțul lui
+                </span>
+              </p>
+              <div className="grid3">
+                <NumField label="De la colț (cm)" value={Math.round(cur.offset_mm / 10)} onChange={(v) => edit({ offset_mm: Math.max(0, Math.min(w.length, v * 10)) })} />
+                <NumField label="Lățime (cm, opțional)" value={cur.width_mm == null ? 0 : Math.round(cur.width_mm / 10)} onChange={(v) => edit({ width_mm: v > 0 ? v * 10 : null })} />
+              </div>
+            </>
+          )}
+        </div>
+      );
+    }
     case 'KitchenBrief': {
       const p = sf.props as unknown as KitchenBriefProps;
-      const wall = p.walls.find((w) => w.index === Number(d.wall_index ?? p.wall_index)) ?? p.walls[0];
-      const maxLen = Math.min(6000, wall ? wall.length_mm : 6000);
-      const length = clamp(Number(d.length_mm ?? p.length_mm), [MIN_KITCHEN_MM, maxLen]);
-      const app = { ...p.appliances, ...((d.appliances as Record<KitchenAppliance, boolean>) ?? {}) };
-      const modules = kitchenModules(app, length);
-      const rounded = (d.rounded_end as KitchenBriefProps['rounded_end']) ?? null;
-      const doorId = (d.door_accessory_id as string | null) ?? null;
+      const k = kitchenData({ ...p, ...d });
+      const wall = p.walls.find((w) => w.index === k.wall_index) ?? p.walls[0];
+      const near = wall ? neighbours(k.walls, wall.index) : [];
+      const layouts: KitchenLayout[] = near.length ? ['line', 'L', 'U'] : ['line'];
+      const plan = kitchenPlan(k);
+      const order = kitchenOrder(k);
+      const rounded = k.rounded_end;
+      const doorId = k.door_accessory_id;
       const price = (minor: number, unit = 'buc') => `${lei(minor)}/${unit}`;
+      const label = (t: string) => p.module_names?.[t] ?? MODULE_RO[t as keyof typeof MODULE_RO] ?? t;
+      const wallLabel = (i: number) => p.walls.find((x) => x.index === i)?.label ?? `Peretele ${i + 1}`;
+      const sameAs = (name: string) => [{ material_id: '', name }];
+      const planned = (w: number) => (typeof plan === 'string' ? undefined : plan.find((pc) => pc.wall_index === w));
+      const pieceTitle = (pc: KitchenPiece) => (pc.role === 'island' ? `Insula · ${pc.width_mm / 10} cm` : `Peretele ${(pc.wall_index ?? 0) + 1} · ${pc.width_mm / 10} cm`);
       return (
         <div className="surface__body brief">
           {p.note && <p className="muted small">{p.note}</p>}
+          {layouts.length > 1 && (
+            <div className="kinds" role="radiogroup" aria-label="Forma bucătăriei">
+              {layouts.map((l) => (
+                <button
+                  key={l}
+                  type="button"
+                  role="radio"
+                  aria-checked={k.layout === l}
+                  className={`kind ${k.layout === l ? 'is-on' : ''}`}
+                  onClick={() => put({ layout: l, second_wall_index: l === 'L' && !near.some((w) => w.index === k.second_wall_index) ? near[0].index : k.second_wall_index })}
+                >
+                  {LAYOUT_RO[l]}
+                </button>
+              ))}
+            </div>
+          )}
           {p.walls.length > 1 && (
             <label className="field">
-              <span>Peretele</span>
+              <span>{k.layout === 'U' ? 'Peretele din mijloc' : k.layout === 'L' ? 'Primul perete' : 'Peretele'}</span>
               <select
                 value={wall?.index ?? 0}
                 onChange={(e) => {
-                  const w = p.walls.find((x) => x.index === Number(e.target.value));
-                  put({ wall_index: Number(e.target.value), ...(w && { length_mm: clamp(length, [MIN_KITCHEN_MM, Math.min(6000, w.length_mm)]) }) });
+                  const idx = Number(e.target.value);
+                  const nb = neighbours(k.walls, idx);
+                  put({ wall_index: idx, second_wall_index: nb.some((w) => w.index === k.second_wall_index) ? k.second_wall_index : (nb[0]?.index ?? null), ...(nb.length ? {} : { layout: 'line' }) });
                 }}
               >
                 {p.walls.map((w) => (
@@ -268,48 +361,115 @@ function Body({ sf }: { sf: SurfaceState }) {
               </select>
             </label>
           )}
-          <label className="slider">
-            <span className="slider__top">
-              <span>Lungimea frontului</span>
-              <b>{(length / 10).toLocaleString('ro-RO')} cm</b>
-            </span>
-            <input type="range" min={MIN_KITCHEN_MM} max={maxLen} step={10} value={length} onChange={(e) => put({ length_mm: Number(e.target.value) })} />
-          </label>
+          {k.layout === 'L' && (
+            <label className="field">
+              <span>Al doilea perete (pe colț)</span>
+              <select value={k.second_wall_index ?? ''} onChange={(e) => put({ second_wall_index: Number(e.target.value) })}>
+                {near.map((w) => (
+                  <option key={w.index} value={w.index}>
+                    {wallLabel(w.index)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {order.map((w) => {
+            const pc = planned(w);
+            const value = k.lengths[String(w)] ?? pc?.width_mm ?? wallMax(k, w);
+            return (
+              <label key={w} className="slider">
+                <span className="slider__top">
+                  <span>{order.length > 1 ? `Lungimea pe peretele ${w + 1}` : 'Lungimea bucătăriei'}</span>
+                  <b>{pc ? `${(pc.width_mm / 10).toLocaleString('ro-RO')} cm` : '—'}</b>
+                </span>
+                <input type="range" min={MIN_KITCHEN_MM} max={wallMax(k, w)} step={10} value={value} onChange={(e) => put({ lengths: { ...k.lengths, [String(w)]: Number(e.target.value) } })} />
+              </label>
+            );
+          })}
+          {order.length > 1 && <p className="muted small">Blatul merge continuu prin colț: corpul de colț umple colțul, iar cealaltă latură se lipește de el.</p>}
           <div className="brief__group">
             <span className="brief__label">Aparate (le aduci tu, rămâne loc pentru ele)</span>
             <div className="kinds">
-              {(Object.keys(APPLIANCE_RO) as KitchenAppliance[]).map((k) => (
-                <button key={k} type="button" role="checkbox" aria-checked={!!app[k]} className={`kind ${app[k] ? 'is-on' : ''}`} onClick={() => put({ appliances: { ...app, [k]: !app[k] } })}>
-                  {APPLIANCE_RO[k]}
+              {(Object.keys(APPLIANCE_RO) as KitchenAppliance[]).map((a) => (
+                <button key={a} type="button" role="checkbox" aria-checked={k.appliances[a]} className={`kind ${k.appliances[a] ? 'is-on' : ''}`} onClick={() => put({ appliances: { ...k.appliances, [a]: !k.appliances[a] } })}>
+                  {APPLIANCE_RO[a]}
+                </button>
+              ))}
+            </div>
+            {k.appliances.oven && k.height_mm >= 2000 && (
+              <label className="check">
+                <input type="checkbox" checked={k.tall_oven} onChange={(e) => put({ tall_oven: e.target.checked })} />
+                <span>Cuptorul în coloană, la nivelul ochilor, cu microunde deasupra</span>
+              </label>
+            )}
+          </div>
+          <div className="brief__group">
+            <span className="brief__label">Deasupra corpurilor de jos</span>
+            <div className="kinds" role="radiogroup" aria-label="Deasupra corpurilor de jos">
+              {(Object.keys(UPPER_RO) as UpperStyle[]).map((u) => (
+                <button key={u} type="button" role="radio" aria-checked={k.upper === u} className={`kind ${k.upper === u ? 'is-on' : ''}`} onClick={() => put({ upper: u })}>
+                  {UPPER_RO[u]}
                 </button>
               ))}
             </div>
           </div>
-          {modules ? (
-            <div className="kmods" aria-label="Modulele, de la stânga la dreapta">
-              {modules.map((m, i) => (
-                <span key={i} className={`kmod kmod--${m.type}`} style={{ flexGrow: m.width_mm }} title={`${MODULE_RO[m.type]} · ${m.width_mm / 10} cm`}>
-                  {m.width_mm >= 450 ? MODULE_RO[m.type] : ''}
-                </span>
-              ))}
-            </div>
+          <label className="check">
+            <input type="checkbox" checked={k.island} onChange={(e) => put({ island: e.target.checked })} />
+            <span>Insulă în mijlocul camerei (sertare și uși, blat cu loc de scaune)</span>
+          </label>
+          {k.island && (
+            <label className="slider">
+              <span className="slider__top">
+                <span>Lungimea insulei</span>
+                <b>{(k.island_length_mm / 10).toLocaleString('ro-RO')} cm</b>
+              </span>
+              <input type="range" min={ISLAND_RANGE[0]} max={ISLAND_RANGE[1]} step={10} value={k.island_length_mm} onChange={(e) => put({ island_length_mm: Number(e.target.value) })} />
+            </label>
+          )}
+          {typeof plan !== 'string' ? (
+            plan.map((pc, i) => (
+              <div key={i} className="brief__group">
+                {plan.length > 1 && <span className="muted small">{pieceTitle(pc)}</span>}
+                <div className="kmods" aria-label={`${pieceTitle(pc)}: modulele, de la stânga la dreapta`}>
+                  {pc.modules.map((m, j) => (
+                    <span key={j} className={`kmod kmod--${m.type}`} style={{ flexGrow: m.width_mm }} title={`${label(m.type)} · ${m.width_mm / 10} cm`}>
+                      {m.width_mm >= 450 ? label(m.type).toLowerCase() : ''}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))
           ) : (
-            <p className="callout callout--warn small">Aparatele alese nu încap în {length / 10} cm. Lungește frontul sau scoate un aparat.</p>
+            <p className="callout callout--warn small">{plan}</p>
           )}
           <div className="brief__group">
-            <span className="brief__label">Corp și fronturi</span>
-            <MaterialChoices options={p.body_options} value={String(d.material_id ?? '')} onChange={(id) => put({ material_id: id })} />
+            <span className="brief__label">Corp</span>
+            <MaterialChoices options={p.body_options} value={k.material_id ?? ''} onChange={(id) => put({ material_id: id })} />
           </div>
+          <div className="brief__group">
+            <span className="brief__label">Fronturi (uși și sertare)</span>
+            <MaterialChoices options={[...sameAs('Ca la corp'), ...p.body_options]} value={k.front_material_id ?? ''} onChange={(id) => put({ front_material_id: id || null })} />
+          </div>
+          <div className="brief__group">
+            <span className="brief__label">Fronturile de sus (bicolor)</span>
+            <MaterialChoices options={[...sameAs('Ca cele de jos'), ...p.body_options]} value={k.upper_front_material_id ?? ''} onChange={(id) => put({ upper_front_material_id: id || null })} />
+          </div>
+          {k.upper !== 'cabinet' && (
+            <div className="brief__group">
+              <span className="brief__label">{k.upper === 'niche' ? 'Nișa deschisă' : 'Polițele deschise'}</span>
+              <MaterialChoices options={[...sameAs('Ca la corp'), ...p.body_options]} value={k.accent_material_id ?? ''} onChange={(id) => put({ accent_material_id: id || null })} />
+            </div>
+          )}
           {p.worktop_options.length > 1 && (
             <div className="brief__group">
               <span className="brief__label">Blat</span>
-              <MaterialChoices options={p.worktop_options} value={String(d.worktop_material_id ?? '')} onChange={(id) => put({ worktop_material_id: id })} />
+              <MaterialChoices options={p.worktop_options} value={k.worktop_material_id ?? ''} onChange={(id) => put({ worktop_material_id: id })} />
             </div>
           )}
           {p.handle_options.length > 0 && (
             <label className="field">
               <span>Mâner</span>
-              <select value={String(d.handle_id ?? '')} onChange={(e) => put({ handle_id: e.target.value || null })}>
+              <select value={k.handle_id ?? ''} onChange={(e) => put({ handle_id: e.target.value || null })}>
                 <option value="">Fără mâner (push-to-open)</option>
                 {p.handle_options.map((h) => (
                   <option key={h.id} value={h.id}>
@@ -329,7 +489,7 @@ function Body({ sf }: { sf: SurfaceState }) {
                   put({ door_accessory_id: o?.id ?? null, door_style: o?.style ?? 'panel' });
                 }}
               >
-                <option value="">Din materialul corpului</option>
+                <option value="">Din materialul fronturilor</option>
                 {p.door_options.map((o) => (
                   <option key={o.id} value={o.id}>
                     {o.name} · {price(o.price_minor, 'mp')}

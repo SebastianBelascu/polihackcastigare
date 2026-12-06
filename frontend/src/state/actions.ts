@@ -10,11 +10,13 @@ import { session, type Role } from '../api/session';
 import type { AgUiEvent, ActivityEntry, RunAgentInput } from '../contract/agui';
 import { AGENT_LABEL } from '../contract/agui';
 import type { A2UISurface } from '../contract/a2ui';
-import type { Order, ProjectSnapshot, RoomGeometry } from '../contract/snapshot';
-import { findPart, partLabel } from '../lib/model';
+import type { Furniture, Order, ProjectSnapshot, RoomGeometry } from '../contract/snapshot';
+import { dims, findPart, partLabel } from '../lib/model';
+import { toWorld } from '../lib/room';
 import { withTexture } from '../lib/textures';
 import { briefData, briefSummary } from '../lib/brief';
-import { kitchenData, kitchenModules, kitchenSummary } from '../lib/kitchen';
+import { kitchenData, kitchenPlan, kitchenSummary } from '../lib/kitchen';
+import { placeData, placeSummary } from '../lib/place';
 import { applyPatch } from './patch';
 import { logActivity, notify, UI_STORAGE_KEY, useApp, type Step, type SurfaceState } from './store';
 
@@ -153,15 +155,8 @@ async function doBoot() {
       snap = await api.createProject({});
       set({ projectId: snap.project_id, messages: [], surfaces: {}, step: 'camera', quote: null, order: null, redo: [] });
     }
-    setSnapshot(snap);
-    let step = get().step;
-    if (step === 'comanda' && !snap.order_id) step = 'mobilier';
-    if (step === 'oferta' && !snap.furniture.length) step = 'mobilier';
-    if (snap.order_id) {
-      step = 'comanda';
-      set({ order: await api.getOrder(snap.order_id) });
-    } else if (snap.quote_id) set({ quote: await api.getQuote(snap.quote_id).catch(() => null) });
-    set({ ready: true, step });
+    await enterProject(snap, get().step);
+    set({ ready: true });
   } catch (e) {
     console.error(e);
     if (e instanceof ApiError && e.status === 401 && !usingMock) {
@@ -173,13 +168,44 @@ async function doBoot() {
   }
 }
 
+/** Arată proiectul: snapshotul, oferta sau comanda lui și pasul potrivit (cel cerut, dacă se poate). */
+async function enterProject(snap: ProjectSnapshot, wanted: Step) {
+  setSnapshot(snap);
+  let step = wanted;
+  if (step === 'comanda' && !snap.order_id) step = 'mobilier';
+  if (step === 'oferta' && !snap.furniture.length) step = 'mobilier';
+  let quote = null;
+  let order = null;
+  if (snap.order_id) {
+    step = 'comanda';
+    order = await api.getOrder(snap.order_id);
+  } else if (snap.quote_id) quote = await api.getQuote(snap.quote_id).catch(() => null);
+  if (step === 'oferta' && !quote) step = 'mobilier';
+  set({ step, quote, order });
+}
+
 export async function newProject() {
   try {
     const snap = await rest('POST /projects', () => api.createProject({}));
-    set({ projectId: snap.project_id, messages: [], surfaces: {}, step: 'camera', quote: null, order: null, redo: [], selection: [], activity: [] });
+    set({ projectId: snap.project_id, messages: [], surfaces: {}, step: 'camera', quote: null, order: null, redo: [], selection: [], activity: [], historyOpen: false });
     setSnapshot(snap);
   } catch (e) {
     handleError(e);
+  }
+}
+
+/** Deschide un proiect din istoric: scena, mobilierul, oferta sau comanda lui, exact cum sunt pe server. */
+export async function openProject(projectId: string) {
+  if (projectId === get().projectId) return set({ historyOpen: false });
+  try {
+    const snap = await rest('GET /projects/{id}', () => api.getProject(projectId));
+    running?.abort();
+    // conversația ține de proiectul vechi; cea nouă pornește curată
+    set({ projectId, messages: [], surfaces: {}, redo: [], selection: [], preview: null, busy: false, runStep: null, historyOpen: false });
+    lastVersion = undefined;
+    await enterProject(snap, snap.order_id ? 'comanda' : snap.quote_id ? 'oferta' : snap.furniture.length ? 'mobilier' : 'camera');
+  } catch (e) {
+    handleError(e, 'Proiectul nu s-a putut deschide.');
   }
 }
 
@@ -223,7 +249,9 @@ function initialData(sf: A2UISurface): Record<string, unknown> {
     case 'RoomDimensionsForm':
       return { geometry: p.geometry };
     case 'KitchenBrief':
-      return { wall_index: p.wall_index, length_mm: p.length_mm, height_mm: p.height_mm, appliances: p.appliances, material_id: p.material_id ?? null, back_material_id: p.back_material_id ?? null, worktop_material_id: p.worktop_material_id ?? null, handle_id: p.handle_id ?? null, door_accessory_id: p.door_accessory_id ?? null, door_style: 'panel', rounded_end: p.rounded_end ?? null };
+      return { walls: p.walls ?? [], layout: p.layout ?? 'line', wall_index: p.wall_index, second_wall_index: p.second_wall_index ?? null, lengths: p.lengths ?? {}, island: !!p.island, island_length_mm: p.island_length_mm ?? 1800, height_mm: p.height_mm, appliances: p.appliances, tall_oven: !!p.tall_oven, upper: p.upper ?? 'cabinet', material_id: p.material_id ?? null, front_material_id: p.front_material_id ?? null, upper_front_material_id: p.upper_front_material_id ?? null, accent_material_id: p.accent_material_id ?? null, back_material_id: p.back_material_id ?? null, worktop_material_id: p.worktop_material_id ?? null, handle_id: p.handle_id ?? null, door_accessory_id: p.door_accessory_id ?? null, door_style: 'panel', rounded_end: p.rounded_end ?? null };
+    case 'PlacePicker':
+      return { request: p.request ?? '', spots: p.wall_index != null ? [{ wall_index: p.wall_index, offset_mm: p.offset_mm ?? 0, width_mm: p.width_mm ?? null }] : [], active: p.wall_index ?? null };
     case 'WardrobeBrief':
       return { type: p.type ?? 'wardrobe', width_mm: p.width_mm, height_mm: p.height_mm, depth_mm: p.depth_mm, doors: p.doors, drawers: p.drawers ?? 0, shelves: p.shelves, material_id: p.material_id ?? null, back_material_id: p.back_material_id ?? null };
     default:
@@ -389,8 +417,20 @@ export async function submitSurface(surfaceId: string, name: string) {
     set({ messages: [...get().messages, { id: newKey(), role: 'user', text: briefSummary(briefData(sf.data), get().materials) }] });
   if (sf.component === 'KitchenBrief' && name === 'submit_kitchen') {
     const k = kitchenData(sf.data);
-    if (!kitchenModules(k.appliances, k.length_mm)) return set({ surfaces: { ...get().surfaces, [surfaceId]: { ...sf, sent: undefined } } });
+    const plan = kitchenPlan(k);
+    if (typeof plan === 'string') {
+      notify(plan, 'error');
+      return set({ surfaces: { ...get().surfaces, [surfaceId]: { ...sf, sent: undefined } } });
+    }
     set({ messages: [...get().messages, { id: newKey(), role: 'user', text: kitchenSummary(k) }] });
+  }
+  if (sf.component === 'PlacePicker' && name === 'submit_place') {
+    const pl = placeData(sf.data);
+    if (!pl.spots.length || !pl.request) {
+      notify(!pl.spots.length ? 'Alege întâi locul pe plan: clic pe un perete (sau pe mai mulți).' : 'Scrie ce pun acolo.');
+      return set({ surfaces: { ...get().surfaces, [surfaceId]: { ...sf, sent: undefined } } });
+    }
+    set({ messages: [...get().messages, { id: newKey(), role: 'user', text: placeSummary(pl) }] });
   }
   await runAgent({ action: { surfaceId, name, data: sf.data, interaction_id: sf.interaction_id } });
 }
@@ -427,6 +467,35 @@ export async function patchComponent(componentId: string, changes: ComponentPatc
   } catch (e) {
     set({ preview: null });
     handleError(e, 'Modificarea nu a fost acceptată.');
+    return false;
+  }
+}
+
+/** Rotește corpul în jurul centrului lui, ca să nu „sară” prin cameră. */
+export function rotateFurniture(f: Furniture, deg: number) {
+  const d = dims(f);
+  const next = f.rotation_rad[1] + (deg * Math.PI) / 180;
+  const center = toWorld([d.width / 2, d.depth / 2], f.position_mm, f.rotation_rad[1]);
+  const corner = toWorld([-d.width / 2, -d.depth / 2], [center[0], 0, center[1]], next);
+  return patchComponent(f.id, { position_mm: [Math.round(corner[0]), 0, Math.round(corner[1])], rotation_rad: [0, next, 0] }, `${f.label ?? 'Corpul'} rotit`);
+}
+
+/** Scoate corpul din proiect. E o versiune nouă: Ctrl+Z (Anulează) îl aduce înapoi. */
+export async function removeFurniture(furnitureId: string) {
+  const s = get();
+  const f = s.snapshot?.furniture.find((x) => x.id === furnitureId);
+  if (!s.projectId || !s.snapshot || !f || !api.removeFurniture) return false;
+  try {
+    const snap = await rest(`POST /furniture/${furnitureId.slice(0, 8)}/remove`, () =>
+      api.removeFurniture!(s.projectId!, furnitureId, { expected_version_id: s.snapshot!.version_id, idempotency_key: newKey() }),
+    );
+    set({ redo: [], preview: null, selection: [] });
+    setSnapshot(snap);
+    notify(`${f.label ?? 'Corpul'} a fost scos din proiect. Anulează (Ctrl+Z) dacă te-ai răzgândit.`, 'success');
+    if (capabilities.autoEstimate) void estimate();
+    return true;
+  } catch (e) {
+    handleError(e, 'Corpul nu a putut fi scos.');
     return false;
   }
 }
@@ -513,11 +582,13 @@ export async function openOffer() {
   }
 }
 
-export async function acceptQuote(client: ClientDetails) {
+/** `variantId`: varianta de material aleasă (Economic / Standard / Premium); lipsă = oferta însăși. */
+export async function acceptQuote(client: ClientDetails, variantId?: string) {
   const { quote } = get();
   if (!quote) return false;
+  const id = variantId ?? quote.id;
   try {
-    const o = await rest('POST /quotes/accept', () => api.acceptQuote(quote.id, { expected_version_id: quote.version_id, client, idempotency_key: `accept_${quote.id}` }));
+    const o = await rest('POST /quotes/accept', () => api.acceptQuote(id, { expected_version_id: quote.version_id, client, idempotency_key: `accept_${id}` }));
     set({ order: o, step: 'comanda' });
     void refresh();
     // fără plată demo, documentația pornește la acceptare (plata o confirmă atelierul separat)

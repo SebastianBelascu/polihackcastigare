@@ -18,6 +18,8 @@ import { readSse } from './http';
 import { rectOutline } from '../lib/room';
 import { briefData, briefMessage } from '../lib/brief';
 import { kitchenData, kitchenMessage } from '../lib/kitchen';
+import { placeData, placeMessage } from '../lib/place';
+import { EXT_OF_MIME, XLSX_MIME } from '../lib/files';
 import { walls as roomWalls } from '../lib/room';
 import { TEMPLATES, templateOf, type FurnitureKind } from '../lib/templates';
 import type { AgUiEvent, ActivityEntry, RunAgentInput } from '../contract/agui';
@@ -27,8 +29,16 @@ import type {
   AccessoryRow,
   ComponentTypeRow,
   AiUsage,
+  AdminOverview,
   ApiErrorBody,
+  ArchiveEntry,
+  ArchiveFolder,
   Asset,
+  CompanyReview,
+  NamedBlob,
+  OfferRow,
+  PurchaseOrder,
+  StockOverview,
   Blocker,
   Component,
   ComponentType,
@@ -42,7 +52,11 @@ import type {
   OrderStatus,
   ProjectSnapshot,
   ProjectStatus,
+  ProjectSummary,
   Quote,
+  QuoteEmail,
+  QuoteHistoryItem,
+  QuoteVariant,
   RoomGeometry,
   RoomOpening,
   ValidationIssue,
@@ -92,6 +106,9 @@ interface DParams {
   door_style?: FurnitureOptions['door_style'];
   door_accessory_id?: string | null;
   rounded_end?: FurnitureOptions['rounded_end'];
+  columns?: number | null;
+  column_shelves?: number[];
+  column_widths_mm?: number[];
 }
 interface DComponent {
   id: string;
@@ -156,6 +173,17 @@ interface DSnapshot {
   estimate: DEstimate;
   ai_usage: DUsage | null;
   pending_interaction: DInteraction | null;
+  /** oferta valabilă a versiunii curente și comanda, din baza de date (lipsesc pe backenduri vechi) */
+  quote_id?: string | null;
+  order_id?: string | null;
+}
+interface DVariant {
+  group_id: string;
+  rank: number;
+  label: string;
+  design: boolean;
+  swaps: Record<string, string>;
+  body_material_ids: string[];
 }
 interface DQuote {
   id: string;
@@ -170,6 +198,11 @@ interface DQuote {
   valid_until: string;
   pdf_asset_id: string | null;
   created_at?: string;
+  variant?: DVariant | null;
+  /** doar la emiterea/trimiterea ofertei: toate variantele ei și ultima trimitere pe email */
+  variants?: Omit<DQuote, 'specifications_snapshot'>[];
+  email?: QuoteEmail | null;
+  email_log?: QuoteEmail[];
 }
 interface DOrder {
   id: string;
@@ -189,6 +222,9 @@ interface DOrder {
   production_job_id?: string | null;
   client?: ClientDetails | null;
   confirmation_asset_id?: string | null;
+  company_review?: CompanyReview | null;
+  /** în listă (GET /orders) oferta vine odată cu comanda */
+  quote?: DQuote;
 }
 interface DPackage {
   id: string;
@@ -228,6 +264,11 @@ interface DAccessRequest {
   reason: string;
   status: string;
   created_at: string;
+  // în lista comună (GET /ai-access-requests): proiectul și cota lui
+  project_id?: string;
+  used_tokens?: number;
+  reserved_tokens?: number;
+  limit_tokens?: number;
 }
 
 // ====================================================================================
@@ -286,6 +327,21 @@ const MATERIAL_NAME: Record<string, string> = {
 
 const AXIS: Record<string, string> = { width: 'Lățimea', height: 'Înălțimea', depth: 'Adâncimea' };
 
+/**
+ * „worktop_1: 1800 x 918 mm does not fit on a 640 x 4200 mm sheet of blat_piatra_alba” (validare)
+ * sau „worktop_1: 1800 x 918 mm panel cannot fit sheet constraints: 640 x 4200 mm sheet of ...”
+ * (nesting) → text pentru client, cu numele piesei și cotele în cm.
+ */
+function sheetFitRo(msg: string): string | null {
+  const m = /(?:([\w-]+): )?([\d.]+) x ([\d.]+) mm(?: panel)? (?:does not|cannot) fit.*?([\d.]+) x ([\d.]+) mm sheet of ([\w-]+)(, grain kept)?/i.exec(msg);
+  if (!m) return null;
+  const [, key, w, h, sw, sl, mat, grain] = m;
+  const cmOf = (v: string) => Math.round(Number(v) / 10);
+  return `${key ? componentLabel(key) : 'O piesă'} (${cmOf(w)} × ${cmOf(h)} cm) e mai mare decât placa de ${MATERIAL_NAME[mat] ?? mat.replace(/_/g, ' ')} din care se taie (${cmOf(sw)} × ${cmOf(sl)} cm)`
+    + (grain ? ', ținând cont de fibra lemnului' : '')
+    + '. Micșorează corpul sau alege alt material pentru piesa asta.';
+}
+
 function issueText(i: DIssue): string {
   switch (i.code) {
     case 'DIMENSION_LIMIT': {
@@ -318,6 +374,16 @@ function issueText(i: DIssue): string {
       return 'Un accesoriu (mâner, sticlă, oglindă) nu mai e activ în catalog. Alege altul.';
     case 'CORNER_RADIUS':
       return 'Raza colțului e prea mare pentru piesa asta. Micșoreaz-o.';
+    case 'PART_TOO_LARGE':
+      return sheetFitRo(i.message) ?? 'O piesă e mai mare decât coala materialului ei și nu se poate tăia dintr-o bucată.';
+    case 'OUT_OF_STOCK':
+      return 'Materialul unei piese nu e în stoc. Alege alt material.';
+    case 'STOCK_SHORT':
+      return 'Nu sunt destule coli în stoc pentru toate piesele din materialul ăsta.';
+    case 'PARTS_OVERLAP':
+      return 'Două piese intră una în alta.';
+    case 'FLOATING_PART':
+      return 'O piesă nu se sprijină pe nimic: nu atinge podeaua, peretele din spate sau altă piesă.';
     case 'INVALID_PANEL':
     case 'EMPTY_PANEL':
       return 'O piesă are dimensiuni imposibile.';
@@ -365,10 +431,20 @@ const DETAIL_RO: [RegExp, string][] = [
   [/no supported change supplied/i, 'Modificarea asta nu e suportată încă de backend.'],
   [/candidate failed feasibility validation/i, 'Varianta nu trece verificarea de fabricație.'],
   [/cannot approve your own quota request/i, 'Nu poți aproba propria cerere.'],
+  [/this page is for the firm's staff/i, 'Pagina e doar pentru personalul firmei (rol admin, comercial sau tehnic).'],
+  [/firm has not confirmed this order/i, 'Firma nu a confirmat încă comanda. Confirm-o din „De confirmat”.'],
+  [/already decided/i, 'Comanda are deja o decizie a firmei.'],
+  [/write the reason for the client/i, 'Scrie clientului motivul refuzului (minimum 5 caractere).'],
+  [/nothing to order/i, 'Nu e nimic de comandat: stocul acoperă toate comenzile deschise.'],
+  [/no supplier offer for/i, 'Materialul nu are o ofertă de la furnizor în catalog.'],
+  [/purchase order cannot be/i, 'Comanda la furnizor nu poate trece în starea asta.'],
+  [/this operation requires an authorized project staff role/i, 'Operația cere un rol de personal pe proiect (comercial, tehnic sau admin).'],
   [/not found/i, 'Nu am găsit ce ai cerut. Poate a fost șters sau nu ai acces.'],
 ];
 
 function toRo(detail: string): string {
+  const fit = sheetFitRo(detail);
+  if (fit) return fit;
   for (const [re, ro] of DETAIL_RO) if (re.test(detail)) return ro;
   return detail;
 }
@@ -399,7 +475,13 @@ const PART_NAMES: Record<string, string> = {
   left: 'Lateral stânga', right: 'Lateral dreapta', bottom: 'Baza', top: 'Blatul de sus', back: 'Spatele',
   separator: 'Separatorul sertarelor', headboard: 'Tăblia de la cap', footboard: 'Tăblia de la picioare',
   rail_left: 'Lonjeronul stâng', rail_right: 'Lonjeronul drept', rail_center: 'Lonjeronul din mijloc', modesty: 'Panoul frontal',
+  side_left: 'Lateral stânga', side_right: 'Lateral dreapta', plinth: 'Plinta', filler: 'Panoul de colț', divider: 'Montantul',
+  rail: 'Bara de haine', shelf_rail: 'Polița de deasupra barei', drawer_shelf: 'Polița de deasupra sertarelor',
+  fridge: 'Locul frigiderului', oven: 'Locul cuptorului', microwave: 'Locul cuptorului cu microunde', sink: 'Chiuveta',
+  dishwasher: 'Locul mașinii de vase', hob: 'Plita', hood: 'Hota', island_back: 'Spatele insulei',
 };
+const NICHE_PARTS: Record<string, string> = { bottom: 'fundul', top: 'capacul', left: 'lateral stânga', right: 'lateral dreapta', back: 'spatele' };
+const lower = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
 const DRAWER_PARTS: Record<string, string> = { left: 'lateral stânga', right: 'lateral dreapta', back: 'spate', bottom: 'fund' };
 
 function componentLabel(name: string): string {
@@ -409,6 +491,16 @@ function componentLabel(name: string): string {
   if (m) return `${{ shelf: 'Polița', door: 'Ușa', drawer: 'Sertarul', divider: 'Montantul' }[m[1]]} ${m[2]}`;
   if ((m = /^shelf_(\d+)_(\d+)$/.exec(name))) return `Polița ${m[2]}, coloana ${m[1]}`;
   if ((m = /^drawer_(\d+)_(left|right|back|bottom)$/.exec(name))) return `Sertarul ${m[1]}, ${DRAWER_PARTS[m[2]]}`;
+  // bucătăria: m<modul>_..., nișa continuă k_niche_<parte>_<n>, blatul worktop_<n>
+  if ((m = /^k_niche_(bottom|top|left|right|back)_(\d+)(?:_\d+)?$/.exec(name))) return `Nișa ${m[2]}, ${NICHE_PARTS[m[1]]}`;
+  if ((m = /^worktop_(\d+)(?:_\d+)?(_overhang)?$/.exec(name))) return `Blatul ${m[1]}${m[2] ? ', partea de la scaune' : ''}`;
+  if ((m = /^(top|bottom)_(\d+)$/.exec(name))) return `${m[1] === 'top' ? 'Capacul' : 'Baza'} ${m[2]}`;
+  if ((m = /^m(\d+)_upper_(.+)$/.exec(name))) return `Modulul ${m[1]}, sus: ${lower(componentLabel(m[2]))}`;
+  if ((m = /^m(\d+)_open_shelf_(\d+)$/.exec(name))) return `Modulul ${m[1]}, polița deschisă ${m[2]}`;
+  if ((m = /^m(\d+)_leg_(\d+)$/.exec(name))) return `Modulul ${m[1]}, piciorul ${m[2]}`;
+  if ((m = /^m(\d+)_(.+)$/.exec(name))) return `Modulul ${m[1]}, ${lower(componentLabel(m[2]))}`;
+  // sistemele modulare: s<segment>_...
+  if ((m = /^s(\d+)_(.+)$/.exec(name))) return `Segmentul ${m[1]}, ${lower(componentLabel(m[2]))}`;
   return PART_NAMES[name] ?? name;
 }
 
@@ -418,6 +510,20 @@ function componentType(c: DComponent): ComponentType {
   if (['side', 'back', 'shelf', 'door', 'divider', 'drawer_front', 'plinth', 'rail', 'handle', 'top', 'bottom', 'mirror', 'leg', 'countertop'].includes(c.type)) return c.type as ComponentType;
   if (c.type === 'headboard' || c.type === 'footboard') return 'back';
   return 'divider';
+}
+
+/** Compartimentele așa cum le-a construit backendul (și cele automate, după lățime):
+ *  câte coloane (separatoare + 1) și câte polițe are fiecare (shelf_<coloană>_<n>). */
+function columnLayout(f: DFurniture): Pick<FurnitureOptions, 'columns' | 'column_shelves' | 'column_widths_mm'> {
+  const n = f.components.filter((c) => c.type === 'divider').length + 1;
+  const shelves = Array<number>(n).fill(0);
+  for (const c of f.components) {
+    if (c.type !== 'shelf') continue;
+    const m = /^shelf_(\d+)_\d+$/.exec(c.name);
+    const k = m ? Number(m[1]) - 1 : 0;
+    if (k < n) shelves[k]++;
+  }
+  return { columns: n, column_shelves: shelves, column_widths_mm: f.parameters.column_widths_mm ?? [] };
 }
 
 function mapFurniture(list: DFurniture[]): Furniture[] {
@@ -440,6 +546,7 @@ function mapFurniture(list: DFurniture[]): Furniture[] {
         door_style: f.parameters.door_style ?? 'panel',
         door_accessory_id: f.parameters.door_accessory_id ?? null,
         rounded_end: f.parameters.rounded_end ?? null,
+        ...columnLayout(f),
       },
       components: f.components.map(
         (c): Component => ({
@@ -520,9 +627,21 @@ function mapSnapshot(d: DSnapshot): ProjectSnapshot {
     estimate: mapEstimate(d.estimate, d.version_id, b),
     ai_usage: mapUsage(d.ai_usage),
     pending_interaction: d.pending_interaction ? { id: d.pending_interaction.id, kind: 'confirmation', surface_id: d.pending_interaction.id } : null,
-    quote_id: meta.quote_id ?? null,
-    order_id: meta.order_id ?? null,
+    ...offerState(d, meta),
   };
+}
+
+/** Oferta și comanda vin din backend când le dă (proiectul se reia la fel pe orice dispozitiv); altfel din ce ține browserul. */
+function offerState(d: DSnapshot, meta: ProjectMeta): { quote_id: string | null; order_id: string | null } {
+  if (!('quote_id' in d) && !('order_id' in d)) return { quote_id: meta.quote_id ?? null, order_id: meta.order_id ?? null };
+  const quote_id = d.quote_id ?? null;
+  const order_id = d.order_id ?? null;
+  if (quote_id) store.quotes[quote_id] = d.project_id;
+  if (order_id) store.orders[order_id] ??= { project_id: d.project_id, quote_id: '' };
+  meta.quote_id = quote_id ?? undefined;
+  meta.order_id = order_id ?? undefined;
+  persist();
+  return { quote_id: order_id ? null : quote_id, order_id };
 }
 
 function mapMaterial(m: DMaterial): Material {
@@ -603,8 +722,8 @@ function furnitureSummary(list: DFurniture[] | undefined, mats: Map<string, stri
 const QUOTE_STATUS: Record<string, Quote['status']> = { sent: 'final', draft: 'final', accepted: 'accepted', superseded: 'superseded', expired: 'expired' };
 
 const DOC_LABEL: Record<string, [OrderDocument['type'], string, string]> = {
-  bom: ['bom', 'Lista de materiale (BOM)', 'text/csv'],
-  cut_list: ['cut_list', 'Lista de debitare', 'text/csv'],
+  bom: ['bom', 'Lista de materiale (BOM)', XLSX_MIME],
+  cut_list: ['cut_list', 'Lista de debitare', XLSX_MIME],
   dxf: ['dxf', 'Desene DXF pentru CNC', 'application/dxf'],
   report: ['report', 'Raport tehnic preliminar', 'application/pdf'],
   nesting: ['nesting', 'Așezarea pe plăci', 'application/json'],
@@ -619,7 +738,13 @@ function mapPartRow(r: Record<string, unknown>): ComponentTypeRow {
     width_mm: num(r.width_mm), height_mm: num(r.height_mm), depth_mm: num(r.depth_mm),
     material_id: (r.material_id as string | null) ?? null, color_hex: (r.color_hex as string | null) ?? null,
     price_minor: r.price_minor == null ? null : Number(r.price_minor), currency: String(r.currency ?? 'RON'), active: r.active !== false,
+    properties: (r.properties ?? undefined) as Record<string, unknown> | undefined,
   };
+}
+
+/** Numele modulelor de bucătărie din catalog (rolul kitchen_module), după cheia modulului. */
+function moduleNames(rows: ComponentTypeRow[]): Record<string, string> {
+  return Object.fromEntries(rows.filter((r) => r.role === 'kitchen_module').map((r) => [String(r.properties?.module ?? r.key), r.name]));
 }
 
 function mapAccessoryRow(r: Record<string, unknown>): AccessoryRow {
@@ -633,8 +758,7 @@ function mapAccessoryRow(r: Record<string, unknown>): AccessoryRow {
   };
 }
 
-const FILE_EXT: Record<string, string> = { 'text/csv': 'csv', 'application/dxf': 'dxf', 'application/pdf': 'pdf', 'application/json': 'json' };
-const fileExtension = (mime: string) => FILE_EXT[mime] ?? 'bin';
+const fileExtension = (mime: string) => EXT_OF_MIME[mime] ?? 'bin';
 
 const BLOCKER_RO: [RegExp, string][] = [
   [/hardware drilling specifications/i, 'Găurile pentru feronerie și toleranțele îmbinărilor trebuie definite de tehnician.'],
@@ -683,6 +807,15 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
       throw new ApiError(res.status, errorBody(res.status, j));
     }
     return res;
+  }
+
+  /** Un fișier de la server, cu numele din Content-Disposition (UTF-8 dacă e dat). */
+  async function file(path: string, fallback: string): Promise<NamedBlob> {
+    const res = await send('GET', path, undefined, '*/*');
+    const cd = res.headers.get('Content-Disposition') ?? '';
+    const utf = /filename*=UTF-8''([^;]+)/i.exec(cd)?.[1];
+    const plain = /filename="([^"]+)"/i.exec(cd)?.[1];
+    return { name: utf ? decodeURIComponent(utf) : plain ?? fallback, blob: await res.blob() };
   }
 
   async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -776,9 +909,10 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
   async function mapOrder(o: DOrder): Promise<Order> {
     const meta = store.orders[o.id];
     const pid = o.project_id ?? meta?.project_id ?? '';
-    const pk = await packages(o.id);
+    // din listă știm dacă există pachet; fără el nu mai întrebăm de documente
+    const pk = o.package_id === null && !docsForbidden ? [] : await packages(o.id);
     const pkg = pk?.length ? [...pk].sort((a, b) => b.created_at.localeCompare(a.created_at))[0] : null;
-    const quote = pid ? (await quotesOf(pid).catch(() => [] as DQuote[])).find((q) => q.id === o.quote_id) : undefined;
+    const quote = o.quote ?? (pid ? (await quotesOf(pid).catch(() => [] as DQuote[])).find((q) => q.id === o.quote_id) : undefined);
     const pkgStatus = pkg?.status ?? o.package_status ?? null;
     const produced = o.status === 'production_authorized' || !!o.production_job_id;
     const docsRunning = !!meta?.docs_running && !pkg;
@@ -788,7 +922,8 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
 
     // pe backendul real avansul se înregistrează din atelier înainte de producție, nu înaintea documentației
     let status: OrderStatus;
-    if (produced) status = 'in_production';
+    if (o.status === 'rejected') status = 'rejected';
+    else if (produced) status = 'in_production';
     else if (pkgStatus === 'approved') status = 'approved';
     else if (pkgStatus || docsDone) status = 'technical_review';
     else status = 'documentation';
@@ -825,6 +960,7 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
       procurement: null,
       production_authorized: produced,
       furniture: quote?.specifications_snapshot.furniture ? mapFurniture(quote.specifications_snapshot.furniture) : undefined,
+      company_review: o.company_review ?? null,
       confirmation: o.confirmation_asset_id
         ? { id: o.confirmation_asset_id, type: 'report', name: `confirmare-comanda-${o.id.slice(0, 8)}.pdf`, status: 'generated', url: `asset:${o.confirmation_asset_id}`, mime: 'application/pdf', version_id: o.version_id }
         : null,
@@ -842,9 +978,37 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     return pkg;
   }
 
-  function mapQuote(q: DQuote, pid: string): Quote {
+  /** Variantele ofertei: din răspunsul la emitere sau, în listă, după grupul din care face parte. */
+  function mapVariants(q: DQuote, pid: string, siblings?: Omit<DQuote, 'specifications_snapshot'>[]): QuoteVariant[] {
+    const group = q.variant?.group_id;
+    const list = q.variants ?? (group && siblings ? siblings.filter((x) => x.variant?.group_id === group) : []);
+    if (list.length < 2) return [];
+    return [...list]
+      .sort((a, b) => (a.variant?.rank ?? 0) - (b.variant?.rank ?? 0))
+      .map((v) => {
+        store.quotes[v.id] = pid;
+        return {
+          quote_id: v.id,
+          label: v.variant?.label ?? 'Ofertă',
+          design: !!v.variant?.design,
+          swaps: v.variant?.swaps ?? {},
+          body_material_ids: v.variant?.body_material_ids ?? [],
+          status: QUOTE_STATUS[v.status] ?? 'final',
+          subtotal_minor: v.subtotal_minor,
+          tax_minor: v.tax_minor,
+          total_minor: v.total_minor,
+          pdf_url: v.pdf_asset_id ? `asset:${v.pdf_asset_id}` : null,
+        };
+      });
+  }
+
+  function mapQuote(q: DQuote, pid: string, siblings?: Omit<DQuote, 'specifications_snapshot'>[]): Quote {
     const furniture = furnitureSummary(q.specifications_snapshot.furniture, matNames);
+    const variants = mapVariants(q, pid, siblings);
+    persist();
     return {
+      variants,
+      email: q.email ?? q.email_log?.[q.email_log.length - 1] ?? null,
       id: q.id,
       project_id: pid,
       version_id: q.version_id,
@@ -899,8 +1063,15 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
 
   const api: Backend = {
     async listProjects() {
-      const list = await req<{ id: string; name: string; status: string; updated_at: string }[]>('GET', '/projects');
-      return list.map((p) => ({ project_id: p.id, title: p.name, status: (PROJECT_STATUS as string[]).includes(p.status) ? (p.status as ProjectStatus) : 'design_review', updated_at: p.updated_at }));
+      const list = await req<{ id: string; name: string; status: string; updated_at: string; created_at?: string; summary?: ProjectSummary }[]>('GET', '/projects');
+      return list.map((p) => ({
+        project_id: p.id,
+        title: p.name,
+        status: (PROJECT_STATUS as string[]).includes(p.status) ? (p.status as ProjectStatus) : 'design_review',
+        updated_at: p.updated_at,
+        created_at: p.created_at,
+        summary: p.summary,
+      }));
     },
 
     async createProject(b) {
@@ -972,6 +1143,11 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
       return mapSnapshot(await req<DSnapshot>('PATCH', `/projects/${enc(pid)}/components/${enc(target)}`, edit));
     },
 
+    async removeFurniture(pid, fid, b) {
+      const version = b.expected_version_id ?? (await rawProject(pid)).version_id;
+      return mapSnapshot(await req<DSnapshot>('POST', `/projects/${enc(pid)}/furniture/${enc(fid)}/remove`, { expected_version_id: version, idempotency_key: b.idempotency_key }));
+    },
+
     async listVersions(pid) {
       return mapVersions(await req<DVersion[]>('GET', `/projects/${enc(pid)}/versions`));
     },
@@ -1014,9 +1190,28 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     async getQuote(qid) {
       const pid = store.quotes[qid];
       if (!pid) throw new ApiError(404, { code: 'NOT_FOUND', message: 'Oferta nu mai e disponibilă.' });
-      const q = (await quotesOf(pid)).find((x) => x.id === qid);
+      const list = await quotesOf(pid);
+      const q = list.find((x) => x.id === qid);
       if (!q) throw new ApiError(404, { code: 'NOT_FOUND', message: 'Oferta nu mai e disponibilă.' });
-      return mapQuote(q, pid);
+      return mapQuote(q, pid, list);
+    },
+
+    async listQuotes(pid) {
+      const [list, versions] = await Promise.all([quotesOf(pid), req<DVersion[]>('GET', `/projects/${enc(pid)}/versions`).catch(() => [] as DVersion[])]);
+      const number = new Map(versions.map((v) => [v.id, v.version_number]));
+      // o intrare pe ofertă: variantele ei stau în quote.variants
+      return list
+        .filter((q) => !q.variant || q.variant.group_id === q.id)
+        .map((q) => {
+          const room = q.specifications_snapshot.room;
+          return {
+            quote: mapQuote(q, pid, list),
+            created_at: q.created_at ?? q.valid_until,
+            version_number: number.get(q.version_id) ?? null,
+            room: room ? { outline_mm: room.outline_mm?.length ? room.outline_mm : rectOutline(room.width_mm, room.depth_mm), height_mm: room.height_mm, openings: room.openings ?? [] } : null,
+            furniture: mapFurniture(q.specifications_snapshot.furniture ?? []),
+          } satisfies QuoteHistoryItem;
+        });
     },
 
     async acceptQuote(qid, b) {
@@ -1076,8 +1271,8 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
       else await req('POST', `/admin/catalog/${resource}`, body);
     },
 
-    async exportOrdersCsv() {
-      const res = await send('GET', '/accounting/orders.csv', undefined, 'text/csv');
+    async exportOrders() {
+      const res = await send('GET', '/accounting/orders.xlsx', undefined, XLSX_MIME);
       return res.blob();
     },
 
@@ -1135,6 +1330,26 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     },
 
     async listAccessRequests() {
+      // o singură cerere pentru toate proiectele; backendurile vechi n-o au și atunci întrebăm pe rând
+      const joined = await req<DAccessRequest[]>('GET', '/ai-access-requests').catch((e) => {
+        if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+        throw e;
+      });
+      if (joined)
+        return joined.map((r) => {
+          const pid = r.project_id ?? '';
+          requestProject.set(r.id, pid);
+          const usage = mapUsage({ used_tokens: r.used_tokens ?? 0, reserved_tokens: r.reserved_tokens ?? 0, limit_tokens: r.limit_tokens ?? 0, status: 'available' });
+          return {
+            id: r.id,
+            project_id: pid,
+            reason: r.reason || 'Fără motiv',
+            status: r.status === 'approved' ? ('approved' as const) : r.status === 'rejected' ? ('rejected' as const) : ('pending' as const),
+            created_at: r.created_at,
+            used_tokens: usage.used_tokens,
+            limit_tokens: usage.limit_tokens,
+          };
+        });
       const ids = await projectIds();
       const all = await Promise.all(ids.map((pid) => accessRequests(pid).catch(() => [] as AccessRequest[])));
       return all.flat().sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -1152,6 +1367,29 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
       persist();
       return getOrder(oid);
     },
+
+    // ---------- back office ----------
+
+    adminOverview: (days) => req<AdminOverview>('GET', `/admin/overview?days=${days}`),
+    adminStock: () => req<StockOverview>('GET', '/admin/stock'),
+    setStock: (mid, b) => req<StockOverview>('PATCH', `/admin/stock/${enc(mid)}`, b),
+    proposePurchaseOrders: (lines) => req<PurchaseOrder[]>('POST', '/admin/purchase-orders', lines ? { lines } : {}),
+    purchaseOrderAction: (id, action, note) => req<PurchaseOrder>('POST', `/admin/purchase-orders/${enc(id)}/${action}`, { note: note ?? '' }),
+    purchaseOrderPdf: (id) => file(`/admin/purchase-orders/${enc(id)}/pdf`, 'comanda-aprovizionare.pdf'),
+    adminOffers: () => req<OfferRow[]>('GET', '/admin/offers'),
+    async reviewOrder(oid, b) {
+      await req('POST', `/orders/${enc(oid)}/company-review`, { decision: b.decision, note: b.note, delivery_date: b.delivery_date || null });
+    },
+    archive: () => req<ArchiveEntry[]>('GET', '/admin/archive'),
+    archiveFolder: (pid) => req<ArchiveFolder>('GET', `/admin/archive/${enc(pid)}`),
+    async archiveFile(pid, f) {
+      if (f.source === 'generated') return file(`/admin/archive/${enc(pid)}/generated/${enc(f.kind)}`, f.name);
+      const { url } = await req<{ url: string }>('GET', `/assets/${enc(f.asset_id ?? f.id)}/download`);
+      const res = await fetch(url);
+      if (!res.ok) throw new ApiError(res.status, { code: `HTTP_${res.status}`, message: 'Fișierul nu poate fi descărcat.' });
+      return { name: f.name, blob: await res.blob() };
+    },
+    archiveZip: (pid) => file(`/admin/archive/${enc(pid)}/zip`, 'dosar.zip'),
 
     async decideAccessRequest(rid, b) {
       const r = await req<DAccessRequest>('POST', `/ai-access-requests/${enc(rid)}/review`, { decision: b.decision === 'approve' ? 'approved' : 'rejected', comments: '' });
@@ -1202,6 +1440,39 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
 
   const ADD_FURNITURE = /^adaugă (o piesă de )?mobil(ier|ă)\.?$/i;
   const ADD_KITCHEN = /^adaugă (o )?bucătărie\.?$/i;
+  const PICK_PLACE = /^alege (locul )?pe plan\.?$/i;
+  /** agentul întreabă unde să pună piesa → îi arătăm planul în loc de un formular de piesă */
+  const ASKS_PLACE = /perete|pozi[țt]i|unde |plas|amplas|st[âa]nga|dreapta|spate|col[țt]|l[âa]ng[ăa]|lipit|partea/i;
+
+  /** Planul camerei (PlacePicker): clientul dă clic pe perete, în punctul de unde începe piesa. */
+  async function* placeSurface(pid: string, note: string, request: string): AsyncGenerator<AgUiEvent> {
+    const d = raw.get(pid) ?? (await rawProject(pid));
+    if (!d.room) return;
+    const outline = d.room.outline_mm?.length ? d.room.outline_mm : rectOutline(d.room.width_mm, d.room.depth_mm);
+    const prev = openBrief.get(pid);
+    if (prev) yield closeSurface(prev);
+    const surfaceId = `place_${newKey()}`;
+    openBrief.set(pid, surfaceId);
+    yield surface({
+      surfaceId,
+      component: 'PlacePicker',
+      agent: 'design',
+      title: 'Arată-mi pe plan unde',
+      props: {
+        note,
+        request,
+        geometry: { outline_mm: outline, height_mm: d.room.height_mm, openings: d.room.openings ?? [] },
+        furniture: mapFurniture(d.furniture),
+        wall_index: null,
+        offset_mm: null,
+        width_mm: null,
+      },
+      actions: [
+        { name: 'submit_place', label: 'Pune aici', primary: true },
+        { name: 'skip', label: 'Scriu eu' },
+      ],
+    });
+  }
   const KITCHEN = /bucătări|bucatari|kitchen/i;
 
   /** Formularul de bucătărie (KitchenBrief): peretele, lungimea, aparatele, finisajele din catalog. */
@@ -1223,6 +1494,21 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     const surfaceId = `kitchen_${newKey()}`;
     openBrief.set(pid, surfaceId);
     const active = parts.accessories.filter((a) => a.active);
+    const handles = active.filter((a) => a.category === 'handle');
+    const byCode = (list: typeof boards, ...codes: string[]) => codes.map((c) => list.find((m) => m.code === c)).find(Boolean) ?? null;
+    // pereții cu sensul în care merg modulele (ca wall_frame din backend: x-ul local al piesei față de direcția peretelui)
+    const walls = ws.map((w) => ({
+      index: w.index,
+      length_mm: Math.round(w.length),
+      label: `Peretele ${w.index + 1} · ${Math.round(w.length / 10)} cm${doorWalls.has(w.index) ? ' · are ușă' : ''}`,
+      forward: w.normal[1] * w.dir[0] - w.normal[0] * w.dir[1] > 0,
+      doors: (d.room?.openings ?? []).filter((o) => o.type === 'door' && o.wall_index === w.index).map((o) => ({ offset_mm: o.offset_mm, width_mm: o.width_mm })),
+    }));
+    const n = ws.length;
+    const second = best && n >= 3 ? [ws[(best.index + 1) % n], ws[(best.index + n - 1) % n]].sort((a, b) => Number(doorWalls.has(a.index)) - Number(doorWalls.has(b.index)) || b.length - a.length)[0] : undefined;
+    const height = Math.min(2200, d.room ? d.room.height_mm - 100 : 2200);
+    // stilul modern implicit: corp alb, fronturi mate calde, nișă din nuc, blat alb tip piatră, Gola
+    const white = byCode(boards, 'pal_alb_mat', 'pal_white') ?? boards[0];
     yield surface({
       surfaceId,
       component: 'KitchenBrief',
@@ -1230,21 +1516,31 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
       title: 'Bucătăria ta',
       props: {
         note,
-        walls: ws.map((w) => ({ index: w.index, length_mm: Math.round(w.length), label: `Peretele ${w.index + 1} · ${Math.round(w.length / 10)} cm${doorWalls.has(w.index) ? ' · are ușă' : ''}` })),
+        walls,
+        layout: 'line',
         wall_index: best?.index ?? 0,
-        length_mm: Math.max(900, Math.min(3600, Math.round(best ? best.length - 100 : 2400))),
-        height_mm: Math.min(2200, d.room ? d.room.height_mm - 100 : 2200),
+        second_wall_index: second?.index ?? null,
+        lengths: {},
+        island: false,
+        island_length_mm: 1800,
+        height_mm: height,
         appliances: { fridge: true, oven: true, hob: true, sink: true, dishwasher: true, hood: true },
-        material_id: (boards.find((m) => m.code === 'pal_white') ?? boards[0]).id,
+        tall_oven: height >= 2000,
+        upper: 'niche',
+        material_id: white.id,
         back_material_id: backs[0]?.id ?? null,
         body_options: boards.map((m) => ({ material_id: m.id, name: m.name, note: m.note })),
-        worktop_material_id: worktops[0].id,
+        front_material_id: byCode(boards, 'pal_cashmere')?.id ?? null,
+        upper_front_material_id: null,
+        accent_material_id: byCode(boards, 'pal_nuc', 'pal_oak')?.id ?? null,
+        worktop_material_id: (byCode(worktops, 'blat_piatra_alba') ?? worktops[0]).id,
         worktop_options: worktops.map((m) => ({ material_id: m.id, name: m.name, note: m.note })),
-        handle_id: active.find((a) => a.category === 'handle')?.id ?? null,
-        handle_options: active.filter((a) => a.category === 'handle').map((a) => ({ id: a.id, name: a.name, price_minor: a.price_minor })),
+        handle_id: (handles.find((a) => /gola/i.test(a.name)) ?? handles[0])?.id ?? null,
+        handle_options: handles.map((a) => ({ id: a.id, name: a.name, price_minor: a.price_minor })),
         door_accessory_id: null,
         door_options: active.filter((a) => a.category === 'glass_door' || a.category === 'mirror').map((a) => ({ id: a.id, name: a.name, style: a.category === 'mirror' ? 'mirror' : 'glass', price_minor: a.price_minor })),
         rounded_end: null,
+        module_names: moduleNames(parts.component_types),
       },
       actions: [
         { name: 'submit_kitchen', label: 'Propune bucătăria', primary: true },
@@ -1318,6 +1614,10 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
         if (o.height_mm !== p.height_mm) out.push(`Înălțime: ${cm(o.height_mm)} → ${cm(p.height_mm)}`);
         if (o.depth_mm !== p.depth_mm) out.push(`Adâncime: ${cm(o.depth_mm)} → ${cm(p.depth_mm)}`);
         if (o.shelves !== p.shelves) out.push(`Polițe: ${o.shelves} → ${p.shelves}`);
+        const ca = columnLayout(old);
+        const cb = columnLayout(f);
+        if (ca.columns !== cb.columns) out.push(`Compartimente: ${ca.columns} → ${cb.columns}`);
+        if (cb.columns! > 1 && JSON.stringify(ca.column_shelves) !== JSON.stringify(cb.column_shelves)) out.push(`Polițe pe coloane, de la stânga: ${cb.column_shelves!.join(' · ')}`);
         if (o.doors !== p.doors) out.push(`Uși: ${o.doors} → ${p.doors}`);
         if ((o.drawers ?? 0) !== (p.drawers ?? 0)) out.push(`Sertare: ${o.drawers ?? 0} → ${p.drawers ?? 0}`);
         if (o.material_id !== p.material_id) out.push(`Material: ${matNames.get(o.material_id) ?? 'altul'} → ${matNames.get(p.material_id) ?? 'altul'}`);
@@ -1337,7 +1637,7 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
   const lastAgentText = new Map<string, string>();
 
   /** Traduce un stream al backendului în evenimentele frontendului. */
-  async function* translate(events: AsyncIterable<Record<string, unknown>>, ctx: { pid: string; action: string; threadId: string; quiet?: boolean; kitchen?: boolean }): AsyncGenerator<AgUiEvent> {
+  async function* translate(events: AsyncIterable<Record<string, unknown>>, ctx: { pid: string; action: string; threadId: string; quiet?: boolean; kitchen?: boolean; request?: string }): AsyncGenerator<AgUiEvent> {
     const comps = new Map<string, Record<string, unknown>>();
     let pendingSurface: { id: string; message: string; labels: Record<string, string> } | null = null;
     let lastText = '';
@@ -1443,13 +1743,15 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
 
     // formularul (A2UI) apare doar când agentul chiar n-a putut deduce piesa și a cerut detalii;
     // o cerere bogată („amenajează livingul…”) primește direct propunerea, fără formular
-    if (ctx.action === 'design' && !pendingSurface && finished && finished.needs_details === true && ctx.kitchen)
+    // Ce formular: planul dacă întreabă unde; bucătăria pentru o bucătărie nouă; formularul de piesă
+    // doar într-o cameră goală (altfel ar apărea cote și culori care n-au legătură cu întrebarea).
+    const asks = ctx.action === 'design' && !pendingSurface && finished && finished.needs_details === true;
+    const empty = !d?.furniture.length;
+    if (asks && ASKS_PLACE.test(lastText) && d?.room)
+      yield* placeSurface(ctx.pid, 'Dă clic pe peretele unde o vrei, în punctul de unde începe. Poți da și lățimea.', ctx.request ?? '');
+    else if (asks && ctx.kitchen && empty)
       yield* kitchenSurface(ctx.pid, 'Alege peretele și aparatele; las loc pentru fiecare aparat și îți propun modulele.');
-    else if (ctx.action === 'design' && !pendingSurface && finished && finished.needs_details === true)
-      yield* briefSurface(
-        ctx.pid,
-        d?.furniture.length ? 'Alege cotele dulapului nou aici, în loc să-mi scrii toate detaliile.' : 'Completează aici și îți fac propunerea din prima. Poți și să-mi scrii.',
-      );
+    else if (asks && empty) yield* briefSurface(ctx.pid, 'Completează aici și îți fac propunerea din prima. Poți și să-mi scrii.');
 
     yield { type: 'RUN_FINISHED', threadId: ctx.threadId, runId: '' };
   }
@@ -1477,11 +1779,11 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     const lastText = [...body.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
     const kitchen = action === 'design' && KITCHEN.test(lastText);
     try {
-      yield* translate(go(threadId), { pid, action, threadId, kitchen });
+      yield* translate(go(threadId), { pid, action, threadId, kitchen, request: lastText });
     } catch (e) {
       if (e instanceof ApiError && (e.status === 404 || (e.status === 409 && /răspunde întâi/i.test(e.body.message)))) {
         threadId = await thread(pid, kind, true);
-        yield* translate(go(threadId), { pid, action, threadId, kitchen });
+        yield* translate(go(threadId), { pid, action, threadId, kitchen, request: lastText });
       } else throw e;
     }
   }
@@ -1566,6 +1868,14 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
             yield* runWorkflow(pid, 'design', { ...base, messages: [{ id: newKey(), role: 'user', content: text }], forwardedProps: { project_id: pid, expected_version_id: d.version_id, action: 'design', selected_component_ids: [] } }, 'chat', signal);
             return;
           }
+          if (a.name === 'submit_place') {
+            yield closeSurface(a.surfaceId);
+            openBrief.delete(pid);
+            const d = await rawProject(pid);
+            const text = placeMessage(placeData(a.data as Record<string, unknown>));
+            yield* runWorkflow(pid, 'design', { ...base, messages: [{ id: newKey(), role: 'user', content: text }], forwardedProps: { project_id: pid, expected_version_id: d.version_id, action: 'design', selected_component_ids: [] } }, 'chat', signal);
+            return;
+          }
           if (a.name === 'submit_brief') {
             yield closeSurface(a.surfaceId);
             openBrief.delete(pid);
@@ -1615,6 +1925,11 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
         // „Adaugă mobilier” deschide direct formularul (fără apel la agent, deci fără cotă AI)
         if (ADD_KITCHEN.test(last.content.trim())) {
           yield* kitchenSurface(pid, 'Alege peretele și aparatele; las loc pentru fiecare aparat.');
+          yield { type: 'RUN_FINISHED', threadId: '', runId: base.runId };
+          return;
+        }
+        if (PICK_PLACE.test(last.content.trim())) {
+          yield* placeSurface(pid, 'Scrie ce pun și dă clic pe peretele unde îl vrei.', '');
           yield { type: 'RUN_FINISHED', threadId: '', runId: base.runId };
           return;
         }

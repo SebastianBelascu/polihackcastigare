@@ -1,24 +1,25 @@
 // Scena 3D. Desenează orice piesă din contur + grosime + transformare (FRONTEND.md §4.3),
 // deci nu are șabloane de mobilier proprii: geometria vine toată din backend.
 
-import { Suspense, useEffect, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { capabilities } from '../api';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { Edges, Gltf, Html, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { Component, Furniture, Material, RoomGeometry, Vec3 } from '../contract/snapshot';
+import type { Component, Furniture, Material, RoomGeometry, Vec2, Vec3 } from '../contract/snapshot';
 import { useApp } from '../state/store';
-import { patchComponent, select } from '../state/actions';
+import { patchComponent, removeFurniture, select } from '../state/actions';
 import { bounds, snapPosition, snapToWall, walls } from '../lib/room';
 import { cmLabel, dims, findPart, isFront, outlineSize } from '../lib/model';
 import { meshMaterial, parquet, partMaterial, type Variant } from './textures';
+import { PieceTools } from '../ui/parts/PieceTools';
 
 const M = 0.001;
 const toM = (v: Vec3): [number, number, number] => [v[0] * M, v[1] * M, v[2] * M];
 const noRaycast = () => null;
 
-function Environment() {
+export function Environment() {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   useEffect(() => {
@@ -61,6 +62,20 @@ export function Viewer() {
   const snapshot = useApp((s) => s.snapshot);
   const geometry = snapshot?.room.geometry ?? null;
   const modelUrl = snapshot?.room.model_url ?? null;
+
+  // tasta Delete scoate corpul selectat (Ctrl+Z îl aduce înapoi)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' || e.repeat) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      const { selection, snapshot: snap } = useApp.getState();
+      const f = selection.length === 1 ? snap?.furniture.find((x) => x.id === selection[0]) : undefined;
+      if (f) void removeFurniture(f.id);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   return (
     <Canvas
       shadows
@@ -271,9 +286,25 @@ function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furnit
   const validation = useApp((s) => s.snapshot?.validation);
   const issueIds = useMemo(() => validation?.issues.filter((i) => i.severity === 'error').flatMap((i) => i.component_ids) ?? [], [validation]);
   const controls = useThree((s) => s.controls) as unknown as { enabled: boolean } | null;
+  const gl = useThree((s) => s.gl);
+  const camera = useThree((s) => s.camera);
   const drag = useRef<{ x: number; y: number; hit0: THREE.Vector3; pos0: Vec3; moved: boolean; picked: string } | null>(null);
   const hit = useMemo(() => new THREE.Vector3(), []);
+  const raycaster = useMemo(() => new THREE.Raycaster(), []);
   const d = dims(f);
+  // bara de unelte: apare la hover și rămâne puțin, ca să ajungi cu mouse-ul pe ea
+  const [hover, setHover] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const hideTimer = useRef(0);
+  const showTools = () => {
+    window.clearTimeout(hideTimer.current);
+    setHover(true);
+  };
+  const hideTools = () => {
+    window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => setHover(false), 380);
+  };
+  useEffect(() => () => window.clearTimeout(hideTimer.current), []);
 
   const pos = preview?.position ?? f.position_mm;
   const rotation: Vec3 = preview?.rotY != null ? [0, preview.rotY, 0] : f.rotation_rad;
@@ -287,15 +318,16 @@ function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furnit
     drag.current = { x: e.nativeEvent.clientX, y: e.nativeEvent.clientY, hit0: hit.clone(), pos0: f.position_mm, moved: false, picked: (e.object.userData.componentId as string) ?? f.id };
     (e.target as unknown as Element).setPointerCapture?.(e.pointerId);
   };
-  const onMove = (e: ThreeEvent<PointerEvent>) => {
+  const dragTo = (ray: THREE.Ray, clientX: number, clientY: number, threshold = 6) => {
     const dr = drag.current;
     if (!dr) return;
-    if (!dr.moved && (!capabilities.move || Math.hypot(e.nativeEvent.clientX - dr.x, e.nativeEvent.clientY - dr.y) < 6)) return;
-    if (!e.ray.intersectPlane(floorPlane, hit)) return;
+    if (!dr.moved && (!capabilities.move || Math.hypot(clientX - dr.x, clientY - dr.y) < threshold)) return;
+    if (!ray.intersectPlane(floorPlane, hit)) return;
     if (!dr.moved) {
       dr.moved = true;
       if (controls) controls.enabled = false;
       document.body.style.cursor = 'grabbing';
+      setMoving(true);
     }
     const raw: Vec3 = [dr.pos0[0] + (hit.x - dr.hit0.x) / M, 0, dr.pos0[2] + (hit.z - dr.hit0.z) / M];
     // lângă un perete (oricât de înclinat) corpul ia unghiul lui și se lipește; altfel doar snap pe axe
@@ -303,11 +335,13 @@ function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furnit
     if (onWall) useApp.setState({ preview: { furnitureId: f.id, position: onWall.position, rotY: onWall.rotY } });
     else useApp.setState({ preview: { furnitureId: f.id, position: outline ? snapPosition(d.width, d.depth, raw, f.rotation_rad[1], outline) : raw } });
   };
-  const onUp = (e: ThreeEvent<PointerEvent>) => {
+  const onMove = (e: ThreeEvent<PointerEvent>) => dragTo(e.ray, e.nativeEvent.clientX, e.nativeEvent.clientY);
+  /** Sfârșitul tragerii: salvează poziția; un clic fără mișcare selectează (doar în scenă). */
+  const finish = (click: (() => void) | null) => {
     const dr = drag.current;
     if (!dr) return;
     drag.current = null;
-    (e.target as unknown as Element).releasePointerCapture?.(e.pointerId);
+    setMoving(false);
     if (controls) controls.enabled = true;
     document.body.style.cursor = '';
     if (dr.moved) {
@@ -317,9 +351,32 @@ function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furnit
       if (p && (p[0] !== f.position_mm[0] || p[2] !== f.position_mm[2] || turned))
         void patchComponent(f.id, turned ? { position_mm: p, rotation_rad: [0, pv!.rotY!, 0] } : { position_mm: p }, `${f.label ?? 'Corpul'} mutat`);
       else useApp.setState({ preview: null });
-    } else {
-      select(dr.picked, e.nativeEvent.shiftKey);
-    }
+    } else click?.();
+  };
+  const onUp = (e: ThreeEvent<PointerEvent>) => {
+    (e.target as unknown as Element).releasePointerCapture?.(e.pointerId);
+    const picked = drag.current?.picked ?? f.id;
+    finish(() => select(picked, e.nativeEvent.shiftKey));
+  };
+
+  // mânerul „Mută” din bară: aceeași tragere, cu raza camerei prin cursor
+  const rayAt = (x: number, y: number) => {
+    const r = gl.domElement.getBoundingClientRect();
+    raycaster.setFromCamera(new THREE.Vector2(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1), camera);
+    return raycaster.ray;
+  };
+  const startHandle = (e: RPointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 || !rayAt(e.clientX, e.clientY).intersectPlane(floorPlane, hit)) return;
+    e.preventDefault();
+    drag.current = { x: e.clientX, y: e.clientY, hit0: hit.clone(), pos0: f.position_mm, moved: false, picked: f.id };
+    const move = (ev: PointerEvent) => dragTo(rayAt(ev.clientX, ev.clientY), ev.clientX, ev.clientY, 2);
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      finish(null);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
   };
 
   const selectedComp = selection.map((id) => f.components.find((c) => c.id === id)).find(Boolean) ?? null;
@@ -336,8 +393,16 @@ function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furnit
           e.stopPropagation();
           select(f.id);
         }}
-        onPointerOver={() => interactive && (document.body.style.cursor = 'pointer')}
-        onPointerOut={() => interactive && !drag.current && (document.body.style.cursor = '')}
+        onPointerOver={() => {
+          if (!interactive) return;
+          document.body.style.cursor = 'pointer';
+          showTools();
+        }}
+        onPointerOut={() => {
+          if (!interactive) return;
+          if (!drag.current) document.body.style.cursor = '';
+          hideTools();
+        }}
       >
         {f.components.map((c) => {
           const front = isFront(c);
@@ -345,13 +410,21 @@ function FurnitureGroup({ f, outline, interactive, sketch = false }: { f: Furnit
           return <Part key={c.id} c={c} furnitureId={f.id} material={materials[c.material_id]} variant={variant} outlined={wholeSelected} ghost={interior && front} sketch={sketch} />;
         })}
       </group>
-      {interactive && (wholeSelected || selectedComp) && (
+      {interactive && (hover || moving || wholeSelected || selectedComp) && (
         <Html position={[(d.width / 2) * M, d.height * M + 0.16, (d.depth / 2) * M]} center zIndexRange={[5, 0]} style={{ pointerEvents: 'none' }}>
-          <div className="dim-tag">
-            {selectedComp
-              ? `${selectedComp.label ?? selectedComp.type} · ${cmLabel(outlineSize(selectedComp).w)} × ${cmLabel(outlineSize(selectedComp).h)}`
-              : `${f.label ?? 'Corp'} · ${cmLabel(d.width)} × ${cmLabel(d.depth)} × ${cmLabel(d.height)}`}
-          </div>
+          <PieceTools
+            f={f}
+            onMoveStart={startHandle}
+            onEnter={showTools}
+            onLeave={hideTools}
+            label={
+              selectedComp
+                ? `${selectedComp.label ?? selectedComp.type} · ${cmLabel(outlineSize(selectedComp).w)} × ${cmLabel(outlineSize(selectedComp).h)}`
+                : wholeSelected || moving
+                  ? `${f.label ?? 'Corp'} · ${cmLabel(d.width)} × ${cmLabel(d.depth)} × ${cmLabel(d.height)}`
+                  : null
+            }
+          />
         </Html>
       )}
     </group>
@@ -418,20 +491,78 @@ function Part({ c, furnitureId, material, variant, outlined, ghost, sketch = fal
   );
 }
 
+// ---------- scenă salvată (istoric, oferte): camera și mobilierul, doar de privit ----------
+
+export function RoomScene({ room, furniture, className }: { room: RoomGeometry | null; furniture: Furniture[]; className?: string }) {
+  const frame = useMemo(() => {
+    const b = new THREE.Box3();
+    if (room) for (const [x, z] of room.outline_mm) b.expandByPoint(new THREE.Vector3(x * M, 0, z * M));
+    for (const f of furniture) {
+      const d = dims(f);
+      for (const [x, y, z] of [[0, 0, 0], [d.width, d.height, d.depth], [d.width, 0, 0], [0, d.height, d.depth]]) {
+        const p = new THREE.Vector3(x, y, z).multiplyScalar(M).applyAxisAngle(new THREE.Vector3(0, 1, 0), f.rotation_rad[1]);
+        b.expandByPoint(p.add(new THREE.Vector3(...toM(f.position_mm))));
+      }
+    }
+    if (b.isEmpty()) b.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(3, 2.6, 3));
+    const center = b.getCenter(new THREE.Vector3());
+    const span = b.getSize(new THREE.Vector3());
+    const dist = Math.max(span.x, span.z, 2) * 1.35 + 1.2;
+    // de sus, din colțul dinspre privitor: se văd și pereții, și mobilierul
+    const pos = new THREE.Vector3(center.x + dist * 0.55, Math.max(2.4, dist * 0.85), center.z + dist * 0.9);
+    return { target: center.clone().setY(0.9), pos };
+  }, [room, furniture]);
+  return (
+    <div className={className}>
+      <Canvas shadows dpr={[1, 2]} frameloop="demand" camera={{ fov: 36, near: 0.05, far: 80, position: frame.pos.toArray() }} gl={{ antialias: true, preserveDrawingBuffer: true }} onCreated={({ gl }) => {
+        gl.toneMapping = THREE.ACESFilmicToneMapping;
+        gl.toneMappingExposure = 0.85;
+      }}>
+        <color attach="background" args={['#ECEBE7']} />
+        <Environment />
+        <Lights />
+        <RoomMesh g={room} />
+        {furniture.map((f) => <FurnitureGroup key={f.id} f={f} outline={null} interactive={false} />)}
+        <OrbitControls makeDefault enableDamping maxPolarAngle={Math.PI / 2.02} minDistance={1.2} maxDistance={22} />
+        <FrameCamera pos={frame.pos} target={frame.target} />
+      </Canvas>
+    </div>
+  );
+}
+
+/** Reîncadrează când se schimbă scena arătată (alt proiect, altă ofertă). */
+function FrameCamera({ pos, target }: { pos: THREE.Vector3; target: THREE.Vector3 }) {
+  const camera = useThree((s) => s.camera);
+  const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3; update: () => void } | null;
+  const invalidate = useThree((s) => s.invalidate);
+  useEffect(() => {
+    camera.position.copy(pos);
+    if (controls) {
+      controls.target.copy(target);
+      controls.update();
+    } else camera.lookAt(target);
+    invalidate();
+  }, [pos, target, camera, controls, invalidate]);
+  return null;
+}
+
 // ---------- previzualizare mică (ofertă, atelier) ----------
 
 export function FurniturePreview({ furniture, className, orbit = false }: { furniture: Furniture[]; className?: string; orbit?: boolean }) {
-  const box = useMemo(() => {
-    let maxX = 0;
+  // piesele stau în rând, cu 20 cm între ele: fiecare pornește după lățimea tuturor celor dinainte
+  const GAP = 200;
+  const { box, local } = useMemo(() => {
+    let x = 0;
     let maxY = 0;
+    const local: Furniture[] = [];
     for (const f of furniture) {
       const d = dims(f);
-      maxX = Math.max(maxX, d.width);
+      local.push({ ...f, position_mm: [x, 0, 0], rotation_rad: [0, 0, 0] });
+      x += d.width + GAP;
       maxY = Math.max(maxY, d.height);
     }
-    return { w: maxX * M, h: maxY * M };
+    return { box: { w: Math.max(0, x - GAP) * M, h: maxY * M }, local };
   }, [furniture]);
-  const local = useMemo(() => furniture.map((f, i) => ({ ...f, position_mm: [i * (dims(f).width + 200), 0, 0] as Vec3, rotation_rad: [0, 0, 0] as Vec3 })), [furniture]);
   const size = Math.max(box.w, box.h);
   // miniatura din chat: vedere de trei sferturi, ca să se vadă și adâncimea; oferta rămâne aproape frontală
   const dist = size * (orbit ? 2.25 : 2.9) + (orbit ? 0.4 : 0.6);

@@ -2,6 +2,7 @@
 
 import type {
   AccessRequest,
+  PurchaseOrder,
   AiUsage,
   Estimate,
   Order,
@@ -65,13 +66,17 @@ export interface DbShape {
   inventory: Record<string, number>;
   reserved: Record<string, number>;
   access_requests: Record<string, AccessRequest>;
+  /** comenzile la furnizor (back office) */
+  purchase_orders: Record<string, PurchaseOrder>;
+  /** stocul minim pe material, în plăci */
+  min_stock: Record<string, number>;
   seq: number;
 }
 
 const KEY = 'cota.mockdb.v2';
 
 function fresh(): DbShape {
-  return { projects: {}, quotes: {}, orders: {}, inventory: { ...INITIAL_INVENTORY }, reserved: {}, access_requests: {}, seq: 1000 };
+  return { projects: {}, quotes: {}, orders: {}, inventory: { ...INITIAL_INVENTORY }, reserved: {}, access_requests: {}, purchase_orders: {}, min_stock: { pal_alb: 4, pal_stejar: 2, hdf_alb: 3 }, seq: 1000 };
 }
 
 function load(): DbShape {

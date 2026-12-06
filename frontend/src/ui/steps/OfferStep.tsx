@@ -1,14 +1,15 @@
 // Pasul 3: oferta finală, legată de o versiune. Prețul vine calculat de backend; aici doar îl arătăm.
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useApp } from '../../state/store';
 import { acceptQuote, goto } from '../../state/actions';
-import { lei } from '../../lib/model';
+import { lei, swapMaterials } from '../../lib/model';
 import { FurniturePreview } from '../../three/Viewer';
 import { shortVersion } from '../parts/Chrome';
+import { Swatch } from '../parts/Swatch';
 import { downloadDocument } from '../../lib/download';
 import { validCui } from '../../lib/cui';
-import type { ClientDetails } from '../../contract/snapshot';
+import type { ClientDetails, Quote, QuoteVariant } from '../../contract/snapshot';
 
 const EMPTY: Required<ClientDetails> = {
   type: 'person', name: '', city: '', phone: '', email: '', street: '', county: '',
@@ -21,6 +22,11 @@ export function OfferStep() {
   const [client, setClient] = useState<Required<ClientDetails>>(EMPTY);
   const [custom, setCustom] = useState(false);
   const [sending, setSending] = useState(false);
+  const variants = quote?.variants ?? [];
+  // implicit: varianta cu materialele alese de client
+  const [picked, setPicked] = useState<string | null>(null);
+  const variant: QuoteVariant | null = variants.find((v) => v.quote_id === picked) ?? variants.find((v) => v.design) ?? null;
+  const furniture = useMemo(() => swapMaterials(snapshot?.furniture ?? [], variant?.swaps), [snapshot?.furniture, variant]);
   const set = (k: keyof ClientDetails) => (e: { target: { value: string } }) => setClient({ ...client, [k]: e.target.value });
 
   if (!quote || !snapshot) {
@@ -36,6 +42,17 @@ export function OfferStep() {
 
   const outdated = quote.version_id !== snapshot.version_id || quote.status === 'superseded';
   const valid = new Date(quote.valid_until).toLocaleDateString('ro-RO', { day: 'numeric', month: 'long' });
+  // o variantă cu alt material are prețul ei; defalcarea detaliată e a variantei proiectate
+  const priced: Pick<Quote, 'lines' | 'subtotal_minor' | 'tax_minor' | 'total_minor'> =
+    variant && !variant.design
+      ? {
+          lines: [{ label: `Mobilier la comandă, varianta ${variant.label}`, detail: 'Aceleași corpuri și servicii, alt material de corp', amount_minor: variant.subtotal_minor }],
+          subtotal_minor: variant.subtotal_minor,
+          tax_minor: variant.tax_minor,
+          total_minor: variant.total_minor,
+        }
+      : quote;
+  const pdfUrl = variant ? variant.pdf_url : quote.pdf_url;
   const company = client.type === 'company';
   const cuiBad = company && client.cui.trim() !== '' && !validCui(client.cui);
   const emailBad = client.email.trim() !== '' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(client.email.trim());
@@ -51,12 +68,37 @@ export function OfferStep() {
   return (
     <main className="page offer">
       <section className="offer__visual">
-        <FurniturePreview furniture={snapshot.furniture} className="offer__canvas" />
+        <FurniturePreview furniture={furniture} className="offer__canvas" />
         <ul className="offer__summary">
           {quote.furniture_summary.map((l) => (
             <li key={l}>{l}</li>
           ))}
         </ul>
+        <div className="next card">
+          <h3>Ce urmează după ce accepți</h3>
+          <ol className="next__steps">
+            <li>
+              <b>Atelierul confirmă comanda</b>
+              <span>Verifică materialele și îți confirmă termenul de livrare.</span>
+            </li>
+            <li>
+              <b>Plătești avansul</b>
+              <span>Comanda intră în producție după ce avansul ajunge la atelier.</span>
+            </li>
+            {snapshot.room.measurements_status !== 'confirmed' && (
+              <li>
+                <b>Măsurăm la fața locului</b>
+                <span>Cotele camerei nu sunt confirmate, așa că un om din atelier vine să măsoare înainte de debitare.</span>
+              </li>
+            )}
+            <li>
+              <b>Producție și montaj</b>
+              <span>
+                {quote.delivery_days ? `Aproximativ ${quote.delivery_days} zile lucrătoare de la avans. ` : ''}Vezi în fiecare moment în ce etapă e comanda ta.
+              </span>
+            </li>
+          </ol>
+        </div>
       </section>
 
       <section className="offer__doc card">
@@ -66,23 +108,23 @@ export function OfferStep() {
             Versiunea {shortVersion({ id: quote.version_id, number: snapshot.version_number ?? 0 })} · valabilă până pe {valid}
             {quote.delivery_days ? ` · gata în ~${quote.delivery_days} zile lucrătoare` : ''}
           </p>
-          {quote.pdf_url && (
+          {pdfUrl && (
             <button
               type="button"
               className="btn btn-quiet btn-sm"
               onClick={() =>
                 void downloadDocument({
-                  id: quote.id,
+                  id: variant?.quote_id ?? quote.id,
                   type: 'report',
-                  name: `oferta-${quote.id.slice(0, 8)}.pdf`,
+                  name: `oferta-${quote.id.slice(0, 8)}${variant && variants.length > 1 ? `-${variant.label.toLowerCase()}` : ''}.pdf`,
                   status: 'generated',
-                  url: quote.pdf_url!,
+                  url: pdfUrl,
                   mime: 'application/pdf',
                   version_id: quote.version_id,
                 })
               }
             >
-              Descarcă oferta (PDF)
+              Descarcă oferta{variant && variants.length > 1 ? ` ${variant.label}` : ''} (PDF)
             </button>
           )}
         </header>
@@ -92,8 +134,10 @@ export function OfferStep() {
           </p>
         )}
 
+        {variants.length > 1 && <VariantPicker variants={variants} picked={variant?.quote_id ?? null} onPick={setPicked} />}
+
         <dl className="lines">
-          {quote.lines.map((l) => (
+          {priced.lines.map((l) => (
             <div key={l.label} className="lines__row">
               <dt>
                 {l.label}
@@ -104,15 +148,15 @@ export function OfferStep() {
           ))}
           <div className="lines__row lines__sub">
             <dt>Subtotal</dt>
-            <dd>{lei(quote.subtotal_minor)}</dd>
+            <dd>{lei(priced.subtotal_minor)}</dd>
           </div>
           <div className="lines__row lines__sub">
             <dt>{quote.tax_label}</dt>
-            <dd>{lei(quote.tax_minor)}</dd>
+            <dd>{lei(priced.tax_minor)}</dd>
           </div>
           <div className="lines__row lines__total">
             <dt>Total</dt>
-            <dd>{lei(quote.total_minor)}</dd>
+            <dd>{lei(priced.total_minor)}</dd>
           </div>
         </dl>
 
@@ -143,7 +187,7 @@ export function OfferStep() {
             e.preventDefault();
             if (!ready || outdated) return;
             setSending(true);
-            await acceptQuote(company ? client : { ...client, company_name: '', cui: '', reg_com: '' });
+            await acceptQuote(company ? client : { ...client, company_name: '', cui: '', reg_com: '' }, variant?.quote_id);
             setSending(false);
           }}
         >
@@ -214,7 +258,7 @@ export function OfferStep() {
           </label>
           <div className="row-gap">
             <button type="submit" className="btn btn-primary" disabled={!ready || outdated || sending}>
-              Accept oferta
+              {variant && variants.length > 1 ? `Accept varianta ${variant.label} · ${lei(variant.total_minor)}` : 'Accept oferta'}
             </button>
             <button type="button" className="btn btn-quiet" onClick={() => goto('mobilier')}>
               Mai modific
@@ -227,5 +271,36 @@ export function OfferStep() {
         </form>
       </section>
     </main>
+  );
+}
+
+/** Cele trei variante de material ale ofertei; prețul și previzualizarea urmează alegerea. */
+function VariantPicker({ variants, picked, onPick }: { variants: QuoteVariant[]; picked: string | null; onPick: (id: string) => void }) {
+  const materials = useApp((s) => s.materials);
+  const base = variants.find((v) => v.design) ?? variants[0];
+  return (
+    <fieldset className="tiers">
+      <legend>Alege materialul</legend>
+      <p className="muted small">Aceleași corpuri, dimensiuni și servicii. Se schimbă doar placa din care sunt făcute, deci și prețul.</p>
+      <div className="tiers__grid" role="radiogroup" aria-label="Varianta de material">
+        {variants.map((v) => {
+          const mats = v.body_material_ids.map((id) => materials[id]).filter(Boolean);
+          const diff = v.total_minor - base.total_minor;
+          return (
+            <button key={v.quote_id} type="button" role="radio" aria-checked={picked === v.quote_id} className={`tier ${picked === v.quote_id ? 'is-on' : ''}`} onClick={() => onPick(v.quote_id)}>
+              <span className="tier__label">{v.label}</span>
+              <span className="tier__swatches">
+                {mats.map((m) => (
+                  <Swatch key={m.id} m={m} size="sm" />
+                ))}
+              </span>
+              <span className="tier__mat">{mats.map((m) => m.name).join(' / ') || '—'}</span>
+              <b className="tier__price">{lei(v.total_minor)}</b>
+              <span className="tier__note">{v.design ? 'materialele alese de tine' : `${diff > 0 ? '+' : '−'}${lei(Math.abs(diff))} față de proiect`}</span>
+            </button>
+          );
+        })}
+      </div>
+    </fieldset>
   );
 }

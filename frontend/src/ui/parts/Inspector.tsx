@@ -2,18 +2,21 @@
 // cu versiunea așteptată; backendul validează și întoarce snapshotul nou.
 
 import { useEffect, useMemo, useState } from 'react';
-import { capabilities } from '../../api';
+import { api, capabilities } from '../../api';
 import { useApp } from '../../state/store';
-import { patchComponent, select } from '../../state/actions';
+import { patchComponent, rotateFurniture, select } from '../../state/actions';
 import { dims, findPart, outlineSize } from '../../lib/model';
-import { cm, rotationForWall, toWorld, walls } from '../../lib/room';
+import { cm, rotationForWall, walls } from '../../lib/room';
 import type { Furniture, FurnitureOptions, Vec3 } from '../../contract/snapshot';
 import { templateOf } from '../../lib/templates';
 import { lei, ROUNDABLE, useCatalogParts } from '../../lib/catalogParts';
 import { Swatch } from './Swatch';
+import { RemoveButton } from './PieceTools';
 
 // Limitele șablonului piesei (pat, noptieră, dulap...), aceleași ca în validarea din backend.
 const limitsOf = (kind: string) => templateOf(kind).limits;
+/** Piese a căror mărime vine din module sau piese, nu din trei cote. */
+const FROM_PARTS = new Set(['custom', 'kitchen', 'modular']);
 
 export function Inspector() {
   const selection = useApp((s) => s.selection);
@@ -47,9 +50,29 @@ export function Inspector() {
         </button>
       </header>
 
-      {!c && <Dimensions key={f.id + (snapshot?.version_id ?? '')} furnitureId={f.id} />}
+      {!c && !FROM_PARTS.has(f.type) && <Dimensions key={f.id + (snapshot?.version_id ?? '')} furnitureId={f.id} />}
 
-      {!c && f.options && <Finishes key={f.id + (snapshot?.version_id ?? '')} f={f} busy={busy} />}
+      {!c && (f.type === 'kitchen' || f.type === 'modular') && (
+        <section className="inspector__sec">
+          <p className="muted small">
+            {f.type === 'kitchen'
+              ? 'Bucătăria e făcută din module (corpuri jos, coloane, suspendate, nișă). Cere din chat module în plus sau mai late (de exemplu „pune sertare în loc de corpul cu uși”); aici schimbi materialele și finisajele.'
+              : 'Sistemul e făcut din segmente care se continuă: capăt stânga, mijloace, capăt dreapta sau colț. Cere din chat un segment în plus, altă lățime sau continuarea pe colț; aici schimbi materialele și finisajele.'}
+          </p>
+        </section>
+      )}
+
+      {!c && f.type === 'custom' && (
+        <section className="inspector__sec">
+          <p className="muted small">
+            Corp compus din {f.components.length} piese. Cere din chat modificări de formă sau dimensiuni (de exemplu „mută polița mai sus”); aici schimbi materialul, locul și rotirea.
+          </p>
+        </section>
+      )}
+
+      {!c && f.options?.columns != null && COLUMN_TYPES.has(f.type) && <Compartments key={f.id} f={f} busy={busy} />}
+
+      {!c && f.options && f.type !== 'custom' && <Finishes key={f.id + (snapshot?.version_id ?? '')} f={f} busy={busy} />}
 
       {c && (c.kind ?? 'board') !== 'board' ? (
         <section className="inspector__sec">
@@ -122,14 +145,7 @@ export function Inspector() {
                     type="button"
                     className="btn btn-quiet btn-sm"
                     disabled={busy}
-                    onClick={() => {
-                      // rotire în jurul centrului corpului, ca să nu „sară” prin cameră
-                      const d = dims(f);
-                      const next = f.rotation_rad[1] + (deg * Math.PI) / 180;
-                      const center = toWorld([d.width / 2, d.depth / 2], f.position_mm, f.rotation_rad[1]);
-                      const corner = toWorld([-d.width / 2, -d.depth / 2], [center[0], 0, center[1]], next);
-                      void patchComponent(f.id, { position_mm: [Math.round(corner[0]), 0, Math.round(corner[1])], rotation_rad: [0, next, 0] }, `${f.label ?? 'Corpul'} rotit`);
-                    }}
+                    onClick={() => void rotateFurniture(f, deg)}
                   >
                     {deg > 0 ? `Rotește +${deg}°` : `Rotește ${deg}°`}
                   </button>
@@ -138,6 +154,12 @@ export function Inspector() {
             </>
           )}
           {capabilities.move && <span className="muted small">Trage corpul în scenă ca să-l muți; se lipește de perete.</span>}
+        </section>
+      )}
+
+      {!c && api.removeFurniture && (
+        <section className="inspector__sec">
+          <RemoveButton f={f} busy={busy} />
         </section>
       )}
 
@@ -154,6 +176,114 @@ export function Inspector() {
         </section>
       )}
     </aside>
+  );
+}
+
+// Piesele care se pot împărți în coloane cu separatoare verticale (ca în backend, templates.COLUMN_TYPES).
+const COLUMN_TYPES = new Set(['bookcase', 'tv_unit', 'wardrobe']);
+const BOARD_MM = 18;
+const MIN_COLUMN_MM = 150;
+const MAX_COLUMNS = 6;
+
+/** Compartimente: câte coloane, câte polițe în fiecare, care e mai lată. Desenul e frontul
+ *  piesei; clic pe o coloană ca s-o alegi. Fiecare schimbare regenerează corpul în backend. */
+function Compartments({ f, busy }: { f: Furniture; busy: boolean }) {
+  const o = f.options!;
+  const n = o.columns ?? 1;
+  const shelves = o.column_shelves?.length === n ? o.column_shelves : Array<number>(n).fill(0);
+  const weights = o.column_widths_mm?.length === n ? o.column_widths_mm : Array<number>(n).fill(1);
+  const [sel, setSel] = useState(0);
+  const col = Math.min(sel, n - 1);
+  const d = dims(f);
+  const maxShelves = templateOf(f.type).shelves[1];
+  const inner = (k: number) => d.width - 2 * BOARD_MM - (k - 1) * BOARD_MM;
+  const fits = (k: number) => inner(k) / k >= MIN_COLUMN_MM;
+  const name = f.label ?? 'Corpul';
+  const total = weights.reduce((a, b) => a + b, 0);
+  const widthOf = (k: number, w = weights) => (inner(n) * w[k]) / w.reduce((a, b) => a + b, 0);
+  const send = (options: Partial<FurnitureOptions>, label: string) => void patchComponent(f.id, { options }, `${name}: ${label}`);
+
+  const setCount = (k: number) => {
+    if (k < 1 || k > MAX_COLUMNS || !fits(k)) return;
+    const next = Array.from({ length: k }, (_, i) => shelves[Math.min(i, n - 1)]);
+    setSel(Math.min(col, k - 1));
+    send({ columns: k, column_shelves: next, column_widths_mm: [] }, `${k} ${k === 1 ? 'coloană' : 'coloane'}`);
+  };
+  const setShelves = (v: number) => {
+    if (v < 0 || v > maxShelves) return;
+    send({ columns: n, column_shelves: shelves.map((s, i) => (i === col ? v : s)), column_widths_mm: weights }, `coloana ${col + 1} cu ${v} ${v === 1 ? 'poliță' : 'polițe'}`);
+  };
+  const grow = (step: number) => {
+    const next = weights.map((w, i) => (i === col ? Math.round((w + step) * 100) / 100 : w));
+    if (next[col] < 0.5 || next[col] > 3 || widthOf(col, next) < MIN_COLUMN_MM) return;
+    if (next.some((_, i) => widthOf(i, next) < MIN_COLUMN_MM)) return;
+    send({ columns: n, column_shelves: shelves, column_widths_mm: next }, `coloana ${col + 1} ${step > 0 ? 'mai lată' : 'mai îngustă'}`);
+  };
+  const equal = weights.every((w) => w === weights[0]);
+
+  return (
+    <section className="inspector__sec">
+      <h4>Compartimente</h4>
+      <div className="cols" role="radiogroup" aria-label="Coloanele, de la stânga la dreapta">
+        {shelves.map((s, i) => (
+          <button
+            key={i}
+            type="button"
+            role="radio"
+            aria-checked={i === col}
+            aria-label={`Coloana ${i + 1}: ${s} ${s === 1 ? 'poliță' : 'polițe'}, ${cm(widthOf(i))}`}
+            className={`cols__col ${i === col ? 'is-on' : ''}`}
+            style={{ flexGrow: weights[i] / total }}
+            onClick={() => setSel(i)}
+          >
+            {Array.from({ length: s }, (_, k) => (
+              <i key={k} style={{ bottom: `${((k + 1) / (s + 1)) * 100}%` }} />
+            ))}
+          </button>
+        ))}
+      </div>
+      <div className="cols__row">
+        <span>Coloane</span>
+        <span className="stepper">
+          <button type="button" className="btn btn-quiet btn-sm" disabled={busy || n <= 1} onClick={() => setCount(n - 1)} aria-label="Mai puține coloane">
+            −
+          </button>
+          <b>{n}</b>
+          <button type="button" className="btn btn-quiet btn-sm" disabled={busy || n >= MAX_COLUMNS || !fits(n + 1)} onClick={() => setCount(n + 1)} aria-label="Mai multe coloane">
+            +
+          </button>
+        </span>
+      </div>
+      <div className="cols__row">
+        <span>
+          Polițe în coloana {col + 1} <span className="muted small">· {cm(widthOf(col))}</span>
+        </span>
+        <span className="stepper">
+          <button type="button" className="btn btn-quiet btn-sm" disabled={busy || shelves[col] <= 0} onClick={() => setShelves(shelves[col] - 1)} aria-label="Mai puține polițe">
+            −
+          </button>
+          <b>{shelves[col]}</b>
+          <button type="button" className="btn btn-quiet btn-sm" disabled={busy || shelves[col] >= maxShelves} onClick={() => setShelves(shelves[col] + 1)} aria-label="Mai multe polițe">
+            +
+          </button>
+        </span>
+      </div>
+      {n > 1 && (
+        <div className="row-gap">
+          <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={() => grow(-0.5)}>
+            Mai îngustă
+          </button>
+          <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={() => grow(0.5)}>
+            Mai lată
+          </button>
+          {!equal && (
+            <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={() => send({ columns: n, column_shelves: shelves, column_widths_mm: [] }, 'coloane egale')}>
+              Egale
+            </button>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

@@ -5,7 +5,7 @@ import type { OrderStatus } from '../../contract/snapshot';
 import { useApp } from '../../state/store';
 import { payDemo, reloadOrder, retryDocumentation } from '../../state/actions';
 import { lei } from '../../lib/model';
-import { usingMock } from '../../api';
+import { api, usingMock } from '../../api';
 import { FurniturePreview } from '../../three/Viewer';
 import { downloadDocument } from '../../lib/download';
 
@@ -55,7 +55,23 @@ export function OrderStep() {
           )}
         </header>
 
-        <ol className="timeline">
+        {order.status === 'rejected' ? (
+          <div className="callout callout--warn">
+            <p>
+              <b>Atelierul nu a putut prelua comanda</b>
+            </p>
+            {order.company_review?.note && <p className="small">{order.company_review.note}</p>}
+            <p className="small muted">Nu se încasează nimic. Poți modifica proiectul și cere o ofertă nouă.</p>
+          </div>
+        ) : order.company_review?.decision === 'accepted' ? (
+          <p className="small good">
+            Atelierul a confirmat comanda{order.company_review.delivery_date ? `; termen estimat ${new Date(order.company_review.delivery_date).toLocaleDateString('ro-RO')}` : ''}.
+          </p>
+        ) : (
+          api.reviewOrder && !order.production_authorized && <p className="small muted">Atelierul verifică materialele și termenul, apoi îți confirmă comanda.</p>
+        )}
+
+        {order.status !== 'rejected' && <ol className="timeline">
           {STEPS.map((t, i) => (
             <li key={t.id} className={i < idx ? 'is-done' : i === idx ? 'is-now' : ''}>
               <i aria-hidden />
@@ -65,7 +81,7 @@ export function OrderStep() {
               </div>
             </li>
           ))}
-        </ol>
+        </ol>}
 
         {order.status === 'awaiting_payment' && (
           <div className="callout">

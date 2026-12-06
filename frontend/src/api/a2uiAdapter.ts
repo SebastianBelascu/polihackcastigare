@@ -18,6 +18,7 @@ export const CATALOG: A2UICatalogName[] = [
   'QuoteSummary',
   'WardrobeBrief',
   'KitchenBrief',
+  'PlacePicker',
 ];
 
 const ACTION_NAME = /^[a-z][a-z0-9_]{0,40}$/;

@@ -6,7 +6,7 @@ import { db, now, save, uid, type ProjectRow, type VersionRow } from './db';
 import { buildFurniture, type WardrobeParams } from './engine/wardrobe';
 import { validate } from './engine/validate';
 import { calculate, type PriceCalc } from './engine/pricing';
-import { AI_WARN, RATES, materialRow } from './engine/catalog';
+import { AI_WARN, MATERIALS, RATES, materialRow } from './engine/catalog';
 
 export function available(): Record<string, number> {
   const out: Record<string, number> = {};
@@ -126,18 +126,12 @@ export function recomputeEstimate(p: ProjectRow): Estimate {
   return p.estimate;
 }
 
-export function createQuote(p: ProjectRow): Quote {
-  const c = priceFor(p);
-  const id = uid('quote');
-  const valid = new Date(Date.now() + RATES.quote_valid_days * 864e5).toISOString();
-  const furnitureSummary = p.furniture.map((f) => {
-    const mats = [...new Set([f.carcass_material, f.front_material])].map((m) => materialRow(m).name).join(' / ');
-    return `${f.label}: ${f.width / 10} × ${f.depth / 10} × ${f.height / 10} cm, ${f.door_ids.length} uși, ${mats}`;
-  });
-  const q: Quote = {
-    id,
+function quoteOf(p: ProjectRow, list: WardrobeParams[], c: PriceCalc, valid: string): Quote {
+  return {
+    id: uid('quote'),
     project_id: p.id,
     version_id: p.current_version_id!,
+    created_at: now(),
     status: 'final',
     lines: [
       { label: 'Mobilier la comandă', detail: 'Materiale, debitare, cant, feronerie, asamblare, ambalare', amount_minor: c.product_price },
@@ -152,18 +146,68 @@ export function createQuote(p: ProjectRow): Quote {
     currency: 'RON',
     valid_until: valid,
     delivery_days: c.delivery_days,
-    furniture_summary: furnitureSummary,
+    furniture_summary: list.map((f) => {
+      const mats = [...new Set([f.carcass_material, f.front_material])].map((m) => materialRow(m).name).join(' / ');
+      return `${f.label}: ${f.width / 10} × ${f.depth / 10} × ${f.height / 10} cm, ${f.door_ids.length} uși, ${mats}`;
+    }),
     pdf_url: null,
+    variants: [],
+    email: null,
   };
-  db.quotes[id] = q;
-  p.quote_id = id;
+}
+
+const TIER_LABELS: Record<number, string[]> = { 1: ['Varianta ta'], 2: ['Economic', 'Premium'], 3: ['Economic', 'Standard', 'Premium'] };
+
+/** Oferta, plus același mobilier în cea mai ieftină și cea mai scumpă altă placă de corp (Economic / Standard / Premium). */
+export function createQuote(p: ProjectRow): Quote {
+  const valid = new Date(Date.now() + RATES.quote_valid_days * 864e5).toISOString();
+  const head = quoteOf(p, p.furniture, priceFor(p), valid);
+  const body = [...new Set(p.furniture.flatMap((f) => [f.carcass_material, f.front_material]))];
+  const options = MATERIALS.filter((m) => m.kind === 'board' && m.available && !(body.length === 1 && body[0] === m.id)).sort((a, b) => a.sheet_price_minor - b.sheet_price_minor);
+  const picked = options.length > 2 ? [options[0], options[options.length - 1]] : options;
+  const entries = [{ quote: head, swaps: {} as Record<string, string>, materials: body }];
+  for (const m of picked) {
+    const list = p.furniture.map((f) => ({ ...f, carcass_material: m.id, front_material: m.id }));
+    const q = quoteOf(p, list, priceFor(p, list), valid);
+    db.quotes[q.id] = q;
+    entries.push({ quote: q, swaps: Object.fromEntries(body.filter((b) => b !== m.id).map((b) => [b, m.id])), materials: [m.id] });
+  }
+  entries.sort((a, b) => a.quote.total_minor - b.quote.total_minor);
+  const labels = TIER_LABELS[entries.length];
+  head.variants =
+    entries.length < 2
+      ? []
+      : entries.map((e, i) => ({
+          quote_id: e.quote.id,
+          label: labels[i],
+          design: e.quote === head,
+          swaps: e.swaps,
+          body_material_ids: e.materials,
+          status: e.quote.status,
+          subtotal_minor: e.quote.subtotal_minor,
+          tax_minor: e.quote.tax_minor,
+          total_minor: e.quote.total_minor,
+          pdf_url: null,
+        }));
+  db.quotes[head.id] = head;
+  p.quote_id = head.id;
   save();
-  return q;
+  return head;
+}
+
+/** Oferta care conține varianta `qid` (sau oferta însăși). */
+export function headOf(qid: string): Quote | undefined {
+  // întâi oferta care o conține ca variantă: varianta e și ea un rând în db.quotes
+  return Object.values(db.quotes).find((q) => q.variants?.some((v) => v.quote_id === qid)) ?? db.quotes[qid];
 }
 
 export function orderFromQuote(p: ProjectRow, q: Quote, client: Order['client']) {
   const v = p.versions.find((x) => x.id === q.version_id)!;
-  const c = calculate(v.furniture, p.assessment, { shipping: true, installation: true }, available());
+  // varianta aleasă la acceptare schimbă plăcile corpului: comanda se calculează pe ele
+  const head = headOf(q.id);
+  const swaps = head?.variants?.find((x) => x.quote_id === q.id)?.swaps ?? {};
+  const furniture = v.furniture.map((f) => ({ ...f, carcass_material: swaps[f.carcass_material] ?? f.carcass_material, front_material: swaps[f.front_material] ?? f.front_material }));
+  const c = calculate(furniture, p.assessment, { shipping: true, installation: true }, available());
   const id = `CMD-${1040 + Object.keys(db.orders).length + 1}`;
   const order: Order & { furniture_params: WardrobeParams[] } = {
     id,
@@ -188,10 +232,18 @@ export function orderFromQuote(p: ProjectRow, q: Quote, client: Order['client'])
       sheets: c.nest.materials.map((m) => ({ material_id: m.material_id, sheets: m.sheets.length, utilization: Math.round(m.utilization * 100) / 100 })),
       assessment: p.assessment,
     },
-    furniture_params: structuredClone(v.furniture),
+    furniture_params: structuredClone(furniture),
   };
   db.orders[id] = order;
   q.status = 'accepted';
+  // celelalte variante ale ofertei rămân neacceptate
+  if (head?.variants?.length) {
+    for (const x of head.variants) {
+      x.status = x.quote_id === q.id ? 'accepted' : 'superseded';
+      const other = db.quotes[x.quote_id];
+      if (other && other.id !== q.id && other.status === 'final') other.status = 'superseded';
+    }
+  }
   p.order_id = id;
   save();
   return order;

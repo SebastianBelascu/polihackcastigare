@@ -1,9 +1,9 @@
 // Piesele mici din jurul scenei: bara de sus, prețul, versiunile, cota AI, jurnalul, notificările.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp, type Protocol, type Step } from '../../state/store';
 import { estimate, goto, newProject, openOffer, redo, restore, setRole, signOut, undo, undoTarget, versionLabel } from '../../state/actions';
-import { apiKind, auth, usingMock } from '../../api';
+import { auth, usingMock } from '../../api';
 import { session } from '../../api/session';
 import { lei } from '../../lib/model';
 
@@ -42,22 +42,32 @@ export function TopBar() {
           </svg>
         </span>
         <b>cotă</b>
-        {usingMock && <span className="badge" title="Rulează cu backendul simulat din browser. Setează VITE_API_URL pentru backendul real.">Demo · backend simulat</span>}
-        {!usingMock && apiKind === 'dani' && <span className="badge" title="Conectat la backendul FastAPI + LangGraph al echipei.">Backend real</span>}
+        {usingMock && <span className="badge" title="Rulează cu datele demo din browser. Setează VITE_API_URL pentru backendul real.">Demo</span>}
       </div>
 
       {role === 'client' && (
         <nav className="steps glass" aria-label="Pași">
-          {STEPS.map((s) => (
-            <button key={s.id} type="button" className={`steps__item ${step === s.id ? 'is-on' : ''}`} aria-current={step === s.id ? 'step' : undefined} disabled={!reachable(s.id)} onClick={() => goto(s.id)}>
-              {s.label}
-            </button>
-          ))}
+          {STEPS.map((s, i) => {
+            const done = i < STEPS.findIndex((x) => x.id === step);
+            return (
+              <button
+                key={s.id}
+                type="button"
+                className={`steps__item ${step === s.id ? 'is-on' : ''} ${done ? 'is-done' : ''}`}
+                aria-current={step === s.id ? 'step' : undefined}
+                disabled={!reachable(s.id)}
+                onClick={() => goto(s.id)}
+              >
+                <i aria-hidden>{done ? '✓' : i + 1}</i>
+                {s.label}
+              </button>
+            );
+          })}
         </nav>
       )}
 
       <div className="topbar__right">
-        {role === 'client' && snapshot && <QuotaPill />}
+        {role === 'client' && snapshot && <QuotaPill quiet />}
         {canSwitch && (
         <div className="seg glass" role="radiogroup" aria-label="Rol">
           <button type="button" role="radio" aria-checked={role === 'client'} className={role === 'client' ? 'is-on' : ''} onClick={() => setRole('client')}>
@@ -68,13 +78,20 @@ export function TopBar() {
           </button>
         </div>
         )}
-        <button type="button" className={`icon-btn glass ${activityOpen ? 'is-on' : ''}`} aria-label="Ce fac agenții" title="Ce fac agenții" onClick={() => useApp.setState({ activityOpen: !activityOpen })}>
-          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
-            <path d="M1.5 8h3l2-5 3 10 2-5h3" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
+        {(role === 'staff' || usingMock) && (
+          <button type="button" className={`icon-btn glass ${activityOpen ? 'is-on' : ''}`} aria-label="Ce fac agenții" title="Ce fac agenții" onClick={() => useApp.setState({ activityOpen: !activityOpen })}>
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+              <path d="M1.5 8h3l2-5 3 10 2-5h3" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        )}
         {role === 'client' && (
-          <button type="button" className="btn btn-quiet btn-sm glass" onClick={() => confirm('Începi un proiect nou? Cel curent rămâne salvat pe server.') && void newProject()}>
+          <button type="button" className="btn btn-quiet btn-sm glass" aria-haspopup="dialog" onClick={() => useApp.setState({ historyOpen: true, activityOpen: false })}>
+            Proiectele mele
+          </button>
+        )}
+        {role === 'client' && (
+          <button type="button" className="btn btn-quiet btn-sm glass" onClick={() => confirm('Începi un proiect nou? Cel curent rămâne salvat în „Proiectele mele”.') && void newProject()}>
             Proiect nou
           </button>
         )}
@@ -95,9 +112,11 @@ export function shortVersion(v: { id: string; number: number }) {
 
 // ---------- cota AI ----------
 
-export function QuotaPill() {
+/** `quiet`: pentru client apare doar când se apropie de limită; procentul de lângă e zgomot. */
+export function QuotaPill({ quiet = false }: { quiet?: boolean }) {
   const usage = useApp((s) => s.snapshot?.ai_usage);
   if (!usage) return null;
+  if (quiet && usage.status === 'available' && !usage.access_request) return null;
   const pct = Math.min(100, Math.round((usage.used_tokens / Math.max(1, usage.limit_tokens)) * 100));
   const label = usage.status === 'quota_exhausted' ? 'Limita AI atinsă' : usage.status === 'warning' ? `AI ${pct}% folosit` : `AI ${pct}%`;
   return (
@@ -123,37 +142,64 @@ const EST_LABEL = {
 export function PriceBar() {
   const snap = useApp((s) => s.snapshot);
   const busy = useApp((s) => s.busy);
+  const box = useRef<HTMLDivElement>(null);
+
+  // panoul asistentului stă deasupra barei: îi spunem cât de înaltă e, ca să nu se suprapună
+  useLayoutEffect(() => {
+    const el = box.current;
+    const stage = el?.closest<HTMLElement>('.stage');
+    if (!el || !stage) return;
+    const ro = new ResizeObserver(() => stage.style.setProperty('--pricebar-h', `${el.offsetHeight}px`));
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      stage.style.removeProperty('--pricebar-h');
+    };
+  }, [!!snap?.furniture.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!snap || !snap.furniture.length) return null;
   const e = snap.estimate;
   const invalid = snap.validation.status === 'invalid';
   const canOffer = !invalid && !busy && e.status === 'valid' && e.version_id === snap.version_id;
   const parts = [e.includes?.tax && 'TVA', e.includes?.shipping && 'transport', e.includes?.installation && 'montaj'].filter(Boolean);
+  const needsRun = e.status === 'stale' || e.status === 'not_calculated' || e.status === 'incomplete';
+  const blockedWhy = invalid ? 'Rezolvă întâi problemele marcate în scenă' : undefined;
+
+  if (needsRun)
+    return (
+      <div className="pricebar pricebar--todo glass" aria-live="polite" ref={box}>
+        <div className="pricebar__row">
+          <span className="muted small">
+            {EST_LABEL[e.status]}
+            {snap.version_id && <> · {versionLabel(snap)}</>}
+          </span>
+          {e.status === 'stale' && (e.total_minor ?? 0) > 0 && <b className="price price--old">{lei(e.total_minor)}</b>}
+        </div>
+        {e.status === 'incomplete' && e.missing?.length ? <span className="small warn">Lipsește: {e.missing.join(', ')}</span> : null}
+        <button type="button" className="btn btn-primary pricebar__run" onClick={() => void estimate()} disabled={busy || invalid} title={blockedWhy}>
+          {e.status === 'not_calculated' ? 'Calculează prețul' : 'Recalculează prețul'}
+        </button>
+      </div>
+    );
 
   return (
-    <div className="pricebar glass" aria-live="polite">
+    <div className="pricebar glass" aria-live="polite" ref={box}>
       <div className="pricebar__main">
         <span className="muted small">
           {EST_LABEL[e.status]}
           {snap.version_id && <> · {versionLabel(snap)}</>}
           {e.delivery_days ? <> · ~{e.delivery_days} zile</> : null}
         </span>
-        <b className={`price ${e.status === 'calculating' || e.status === 'stale' || e.status === 'not_calculated' ? 'is-dim' : ''}`}>{e.status === 'calculating' ? <span className="shimmer">{lei(e.total_minor)}</span> : lei(e.total_minor)}</b>
+        <b className={`price ${e.status === 'calculating' ? 'is-dim' : ''}`}>{e.status === 'calculating' ? <span className="shimmer">{lei(e.total_minor)}</span> : lei(e.total_minor)}</b>
         <span className="pricebar__meta">
           {parts.length > 0 && <span className="small muted">cu {parts.join(', ')}</span>}
           {e.budget_status === 'over' && <span className="pill pill-warn">peste buget cu {lei(e.over_budget_minor)}</span>}
           {e.budget_status === 'within' && <span className="pill pill-ok">în buget</span>}
         </span>
-        {e.status === 'incomplete' && e.missing?.length ? <span className="small warn">Lipsește: {e.missing.join(', ')}</span> : null}
       </div>
-      {e.status === 'stale' || e.status === 'not_calculated' || e.status === 'incomplete' ? (
-        <button type="button" className="btn btn-quiet" onClick={() => void estimate()} disabled={busy || invalid} title={invalid ? 'Rezolvă întâi problemele marcate în scenă' : undefined}>
-          {e.status === 'not_calculated' ? 'Calculează prețul' : 'Recalculează'}
-        </button>
-      ) : (
-        <button type="button" className="btn btn-primary" onClick={() => void openOffer()} disabled={!canOffer} title={invalid ? 'Rezolvă întâi problemele marcate în scenă' : undefined}>
-          Vezi oferta
-        </button>
-      )}
+      <button type="button" className="btn btn-primary" onClick={() => void openOffer()} disabled={!canOffer} title={blockedWhy}>
+        Vezi oferta
+      </button>
     </div>
   );
 }

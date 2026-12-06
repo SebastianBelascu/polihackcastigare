@@ -1,11 +1,11 @@
-// Pasul 1: camera. Poze (reconstrucție în backend) sau cote introduse manual.
+// Pasul 1: camera. Cotele se introduc manual, pe plan sau în câmpuri.
 // Planul e doar previzualizare; backendul acceptă sau respinge geometria la confirmare.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RoomGeometry, RoomOpening, Vec2 } from '../../contract/snapshot';
 import { useApp } from '../../state/store';
-import { capabilities, usingMock } from '../../api';
-import { confirmRoom, goto, refresh, removePhoto, uploadPhotos } from '../../state/actions';
+import { capabilities } from '../../api';
+import { confirmRoom, goto, refresh } from '../../state/actions';
 import { ROOM_PRESETS, bounds, insertCorner, openingProblem, outlineProblem, presetOutline, rectOutline, removeCorner, resizeOutline, setWallLength, walls, type RoomPreset } from '../../lib/room';
 import { RoomPlan } from '../parts/RoomPlan';
 
@@ -40,8 +40,6 @@ export function RoomStep() {
   const [draft, setDraft] = useState<Draft>(() => fromGeometry(room?.geometry));
   const [saving, setSaving] = useState(false);
   const [wall, setWall] = useState<number | null>(null);
-  const [dragOver, setDragOver] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
   const geometry = useMemo(() => toGeometry(draft), [draft]);
   const ws = useMemo(() => walls(geometry.outline_mm), [geometry]);
   const problem = useMemo(() => outlineProblem(geometry.outline_mm) ?? openingProblem(geometry.outline_mm, geometry.openings, geometry.height_mm), [geometry]);
@@ -78,7 +76,6 @@ export function RoomStep() {
 
   const estimated = room?.measurements_status === 'unconfirmed';
   const confirmed = room?.measurements_status === 'confirmed';
-  const photos = room?.assets?.filter((a) => a.kind === 'photo') ?? [];
 
   const preset = (kind: RoomPreset) => {
     const outline = presetOutline(kind, W * 10, L * 10);
@@ -100,51 +97,8 @@ export function RoomStep() {
       <section className="room__form">
         <header>
           <h1>Camera</h1>
-          <p className="muted">Pornim de la cotele camerei, ca mobilierul să se potrivească la milimetru. Poți încărca poze sau scrie cotele direct.</p>
+          <p className="muted">Pornim de la cotele camerei, ca mobilierul să se potrivească la milimetru. Alege forma, trage colțurile și scrie cotele.</p>
         </header>
-
-        <div
-          className={`drop ${dragOver ? 'is-over' : ''}`}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragOver(true);
-          }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOver(false);
-            void uploadPhotos([...e.dataTransfer.files]);
-          }}
-        >
-          <input ref={fileRef} type="file" accept={usingMock ? "image/*" : "image/jpeg,image/png"} multiple hidden onChange={(e) => e.target.files && void uploadPhotos([...e.target.files])} />
-          <div>
-            <b>Poze cu camera</b>
-            <p className="small muted">{capabilities.reconstruction ? '3–6 poze din colțuri, cu ușa și fereastra în cadru. Estimăm cotele, tu le verifici.' : 'Pozele rămân la proiect, ca atelierul să vadă camera. Cotele le scrii mai jos.'}</p>
-          </div>
-          <button type="button" className="btn btn-quiet btn-sm" onClick={() => fileRef.current?.click()} disabled={working}>
-            Alege poze
-          </button>
-          {photos.length > 0 && (
-            <ul className="thumbs">
-              {photos.map((a) => (
-                <li key={a.id}>
-                  {a.url ? <img src={a.url} alt={a.name} /> : <span>{a.name}</span>}
-                  <button type="button" aria-label={`Șterge ${a.name}`} onClick={() => void removePhoto(a.id)}>
-                    ×
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          {recon && recon.status !== 'none' && (
-            <div className={`job job--${recon.status}`} aria-live="polite">
-              <div className="meter">
-                <i style={{ width: `${Math.round((recon.progress ?? (working ? 0.05 : 1)) * 100)}%` }} />
-              </div>
-              <span className="small">{recon.status === 'failed' ? recon.message ?? 'Reconstrucția a eșuat. Scrie cotele manual.' : recon.message}</span>
-            </div>
-          )}
-        </div>
 
         <fieldset className="card">
           <legend>Forma și cotele</legend>

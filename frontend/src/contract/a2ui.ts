@@ -24,7 +24,8 @@ export type A2UICatalogName =
   | 'VersionHistory'
   | 'QuoteSummary'
   | 'WardrobeBrief'
-  | 'KitchenBrief';
+  | 'KitchenBrief'
+  | 'PlacePicker';
 
 export interface A2UIAction {
   name: string;
@@ -151,17 +152,30 @@ export interface WardrobeBriefProps {
 
 export type KitchenAppliance = 'fridge' | 'oven' | 'hob' | 'sink' | 'dishwasher' | 'hood';
 
-/** O bucătărie nouă: peretele, lungimea frontului, aparatele, finisajele. Cotele în mm. */
+/** O bucătărie nouă: dreaptă, în L (doi pereți vecini) sau în U (trei), opțional cu insulă. Cotele în mm. */
 export interface KitchenBriefProps {
   note?: string;
-  walls: { index: number; length_mm: number; label: string }[];
+  /** forward: primul modul (stânga) e la primul colț al peretelui; doors: ușile de pe perete */
+  walls: { index: number; length_mm: number; label: string; forward: boolean; doors: { offset_mm: number; width_mm: number }[] }[];
+  layout: 'line' | 'L' | 'U';
+  /** dreaptă: peretele; L: primul perete; U: peretele din mijloc */
   wall_index: number;
-  length_mm: number;
+  second_wall_index: number | null;
+  /** lungimea dorită pe fiecare perete (după index); lipsă = cât încape */
+  lengths: Record<string, number | null>;
+  island: boolean;
+  island_length_mm: number;
   height_mm: number;
   appliances: Record<KitchenAppliance, boolean>;
+  tall_oven: boolean;
+  upper: 'cabinet' | 'niche' | 'shelves';
   material_id: string | null;
   back_material_id: string | null;
   body_options: { material_id: string; name: string; note?: string }[];
+  /** null = fronturile din materialul corpului */
+  front_material_id: string | null;
+  upper_front_material_id: string | null;
+  accent_material_id: string | null;
   worktop_material_id: string | null;
   worktop_options: { material_id: string; name: string; note?: string }[];
   handle_id: string | null;
@@ -170,8 +184,23 @@ export interface KitchenBriefProps {
   door_accessory_id: string | null;
   door_options: { id: string; name: string; style: 'glass' | 'mirror'; price_minor: number }[];
   rounded_end: { side: 'left' | 'right'; radius_mm: number } | null;
+  /** numele modulelor din catalog (component_types, rolul kitchen_module) */
+  module_names: Record<string, string>;
 }
-// acțiuni: submit_kitchen { wall_index, length_mm, height_mm, appliances, material_id, worktop_material_id, handle_id, door_accessory_id, door_style, rounded_end } · skip {}
+// acțiuni: submit_kitchen { walls, layout, wall_index, second_wall_index, lengths, island, island_length_mm, height_mm, appliances, tall_oven, upper, material_id, front_material_id, upper_front_material_id, accent_material_id, worktop_material_id, handle_id, door_accessory_id, door_style, rounded_end } · skip {}
+
+/** Locul unei piese, ales de client pe planul camerei: peretele și distanța de la primul lui colț. */
+export interface PlacePickerProps {
+  note?: string;
+  /** cererea clientului; goală = o scrie în formular */
+  request: string;
+  geometry: RoomGeometry;
+  furniture: Furniture[];
+  wall_index: number | null;
+  offset_mm: number | null;
+  width_mm: number | null;
+}
+// acțiuni: submit_place { request, spots: [{ wall_index, offset_mm, width_mm }] } (unul sau mai mulți pereți) · skip {}
 
 export interface ComponentRefProps {
   component_ids: string[];

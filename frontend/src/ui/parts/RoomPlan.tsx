@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type { Furniture, RoomGeometry, Vec2 } from '../../contract/snapshot';
 import { bounds, cornerAngles, openingSpan, toWorld, walls } from '../../lib/room';
 import { dims } from '../../lib/model';
@@ -13,13 +13,33 @@ export interface PlanEditing {
   invalid: boolean;
 }
 
+/** Un loc ales: peretele, de unde începe piesa și (opțional) cât e de lată. */
+export interface PlanSpot {
+  wall: number;
+  offset: number;
+  /** lățimea piesei, ca să se vadă cât ocupă pe perete */
+  width: number | null;
+}
+
+/** Alegerea locurilor pe plan: clic pe un perete, în punctul de unde începe piesa; se pot alege
+ *  mai mulți pereți. Clic pe numărul unui perete îl adaugă sau îl scoate. */
+export interface PlanPick {
+  spots: PlanSpot[];
+  /** peretele ales ultimul, al cărui loc se reglează în formular */
+  active: number | null;
+  /** clic pe perete: îl adaugă sau îi mută începutul */
+  onPick: (wall: number, offset: number) => void;
+  /** clic pe numărul peretelui: îl adaugă (de la colț) sau îl scoate */
+  onToggle: (wall: number) => void;
+}
+
 const SNAP = 10;
 const ALIGN = 80; // mm: colțul se aliniază cu vecinii (pereți drepți) dacă e atât de aproape
 const r10 = (v: number) => Math.round(v / SNAP) * SNAP;
 
 /** Planul camerei văzut de sus, cu cotele pe exteriorul pereților. Cu `edit`, colțurile se trag,
  *  „+” de pe pereți adaugă un colț, dublu clic pe un colț îl scoate, Shift fixează unghiul la 15°. */
-export function RoomPlan({ g, furniture = [], estimated = false, edit }: { g: RoomGeometry; furniture?: Furniture[]; estimated?: boolean; edit?: PlanEditing }) {
+export function RoomPlan({ g, furniture = [], estimated = false, edit, pick }: { g: RoomGeometry; furniture?: Furniture[]; estimated?: boolean; edit?: PlanEditing; pick?: PlanPick }) {
   const svg = useRef<SVGSVGElement>(null);
   const [drag, setDrag] = useState<{ index: number; vb: string } | null>(null);
   const b = bounds(g.outline_mm);
@@ -31,7 +51,7 @@ export function RoomPlan({ g, furniture = [], estimated = false, edit }: { g: Ro
   const angles = edit ? cornerAngles(g.outline_mm) : [];
   const handle = span * 0.014;
 
-  const toPlan = (e: ReactPointerEvent): Vec2 => {
+  const toPlan = (e: ReactMouseEvent): Vec2 => {
     const el = svg.current!;
     const pt = el.createSVGPoint();
     pt.x = e.clientX;
@@ -40,7 +60,7 @@ export function RoomPlan({ g, furniture = [], estimated = false, edit }: { g: Ro
     return [p.x, p.y];
   };
 
-  const move = (e: ReactPointerEvent) => {
+  const move = (e: ReactMouseEvent) => {
     if (!drag || !edit) return;
     const n = g.outline_mm.length;
     const prev = g.outline_mm[(drag.index - 1 + n) % n];
@@ -64,7 +84,7 @@ export function RoomPlan({ g, furniture = [], estimated = false, edit }: { g: Ro
   return (
     <svg
       ref={svg}
-      className={`plan ${estimated ? 'is-estimated' : ''} ${edit ? 'is-editable' : ''} ${edit?.invalid ? 'is-invalid' : ''}`}
+      className={`plan ${estimated ? 'is-estimated' : ''} ${edit ? 'is-editable' : ''} ${edit?.invalid ? 'is-invalid' : ''} ${pick ? 'is-picking' : ''}`}
       viewBox={vb}
       role="img"
       aria-label="Planul camerei, văzut de sus"
@@ -132,6 +152,52 @@ export function RoomPlan({ g, furniture = [], estimated = false, edit }: { g: Ro
           </g>
         );
       })}
+      {pick && (
+        <g className="plan__pick">
+          {ws.map((w) => {
+            const mid: Vec2 = [(w.a[0] + w.b[0]) / 2 + w.normal[0] * handle * 3.2, (w.a[1] + w.b[1]) / 2 + w.normal[1] * handle * 3.2];
+            const chosen = pick.spots.some((s) => s.wall === w.index);
+            return (
+              <g key={`pick${w.index}`}>
+                <line
+                  x1={w.a[0]}
+                  y1={w.a[1]}
+                  x2={w.b[0]}
+                  y2={w.b[1]}
+                  className={`plan__pickhit ${chosen ? 'is-selected' : ''}`}
+                  style={{ strokeWidth: handle * 2.4 }}
+                  onClick={(e) => {
+                    const [x, z] = toPlan(e);
+                    const t = (x - w.a[0]) * w.dir[0] + (z - w.a[1]) * w.dir[1];
+                    pick.onPick(w.index, Math.round(Math.max(0, Math.min(w.length, t)) / SNAP) * SNAP);
+                  }}
+                >
+                  <title>{`Peretele ${w.index + 1}: ${Math.round(w.length / 10)} cm. Clic unde vrei să înceapă piesa.`}</title>
+                </line>
+                <g transform={`translate(${mid[0]} ${mid[1]})`} className={`plan__wallno ${chosen ? 'is-selected' : ''}`} onClick={() => pick.onToggle(w.index)}>
+                  <title>{chosen ? `Scoate peretele ${w.index + 1}` : `Alege și peretele ${w.index + 1}`}</title>
+                  <circle r={handle * 1.5} />
+                  <text dy={handle * 0.55}>{w.index + 1}</text>
+                </g>
+              </g>
+            );
+          })}
+          {pick.spots.map((spot) => {
+            const w = ws[spot.wall];
+            if (!w) return null;
+            const o = Math.min(spot.offset, w.length);
+            const span = Math.max(0, Math.min(spot.width ?? 0, w.length - o));
+            const at = (t: number, d: number): Vec2 => [w.a[0] + w.dir[0] * t + w.normal[0] * d, w.a[1] + w.dir[1] * t + w.normal[1] * d];
+            const p = at(o, 0);
+            return (
+              <g key={`spot${spot.wall}`} className={`plan__picked ${pick.active === spot.wall ? 'is-active' : ''}`}>
+                {span > 0 && <polygon points={[at(o, 0), at(o + span, 0), at(o + span, 450), at(o, 450)].map((q) => q.join(',')).join(' ')} />}
+                <circle cx={p[0]} cy={p[1]} r={handle * 1.1} />
+              </g>
+            );
+          })}
+        </g>
+      )}
       {edit && (
         <g className="plan__edit">
           {ws.map((w) => (

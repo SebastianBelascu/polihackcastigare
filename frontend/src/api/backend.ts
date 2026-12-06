@@ -12,6 +12,7 @@ import type {
   ProjectListItem,
   ProjectSnapshot,
   Quote,
+  QuoteHistoryItem,
   RoomGeometry,
   Vec3,
   Version,
@@ -34,7 +35,20 @@ export interface ComponentPatch {
 }
 
 export type { ClientDetails } from '../contract/snapshot';
-import type { CatalogParts, ClientDetails, FurnitureOptions } from '../contract/snapshot';
+import type {
+  AdminOverview,
+  ArchiveEntry,
+  ArchiveFile,
+  ArchiveFolder,
+  CatalogParts,
+  ClientDetails,
+  CompanyReview,
+  FurnitureOptions,
+  NamedBlob,
+  OfferRow,
+  PurchaseOrder,
+  StockOverview,
+} from '../contract/snapshot';
 
 export interface Backend {
   // proiecte — din documente
@@ -44,18 +58,24 @@ export interface Backend {
   uploadAssets(projectId: string, files: File[]): Promise<ProjectSnapshot>;
   confirmRoom(projectId: string, body: { expected_version_id: string | null; geometry: RoomGeometry }): Promise<ProjectSnapshot>;
   patchComponent(projectId: string, componentId: string, body: ComponentPatch): Promise<ProjectSnapshot>;
+  /** Scoate un corp din proiect: o versiune nouă, deci „Anulează” îl aduce înapoi. */
+  removeFurniture?(projectId: string, furnitureId: string, body: { expected_version_id: string | null; idempotency_key: string }): Promise<ProjectSnapshot>;
   listVersions(projectId: string): Promise<Version[]>;
   restoreVersion(projectId: string, body: { expected_version_id: string | null; target_version_id: string }): Promise<ProjectSnapshot>;
   estimate(projectId: string, body: { expected_version_id: string | null }): Promise<ProjectSnapshot>;
+  /** quoteId = varianta aleasă (Quote.variants[].quote_id) sau oferta însăși dacă nu are variante. */
   acceptQuote(quoteId: string, body: { expected_version_id: string; client: ClientDetails; idempotency_key: string }): Promise<Order>;
+  /** Trimite oferta (toate variantele, cu PDF-urile) pe email: la adresa dată sau la cea a contului. */
+  /** Istoricul ofertelor unui proiect, cea mai nouă prima, fiecare cu scena ei. */
+  listQuotes?(projectId: string): Promise<QuoteHistoryItem[]>;
   /** Componentele și accesoriile active din catalog, cu prețuri. */
   catalogParts?(): Promise<CatalogParts>;
   /** Admin: toate rândurile (și cele inactive) dintr-o listă a catalogului. */
   adminCatalog?(resource: 'component_types' | 'accessories'): Promise<CatalogParts['component_types'] | CatalogParts['accessories']>;
   /** Admin: adaugă (id null) sau modifică un rând. */
   saveCatalogRow?(resource: 'component_types' | 'accessories', id: string | null, body: Record<string, unknown>): Promise<void>;
-  /** Export comenzi pentru contabilitate (CSV cu CUI, TVA, avans). Lipsă = backendul nu îl are. */
-  exportOrdersCsv?(): Promise<Blob>;
+  /** Export comenzi pentru contabilitate (Excel cu CUI, TVA, avans, totaluri). Lipsă = backendul nu îl are. */
+  exportOrders?(): Promise<Blob>;
   getAiUsage(projectId: string): Promise<AiUsage>;
   requestAiAccess(projectId: string, body: { reason: string }): Promise<AiUsage>;
   getOrder(orderId: string): Promise<Order>;
@@ -82,6 +102,27 @@ export interface Backend {
 
   /** Doar backendul real: atelierul înregistrează avansul primit prin bancă, cu dovada atașată. */
   recordPayment?(orderId: string, body: { bank_reference: string; evidence: File; amount_minor?: number }): Promise<Order>;
+
+  // back office (personalul firmei). Lipsă = serverul nu are încă rutele; tab-urile se ascund.
+  /** Ofertele, comenzile și valorile pe perioade, plus seria pentru grafic. */
+  adminOverview?(days: number): Promise<AdminOverview>;
+  /** Stocul din depozit față de ce cer comenzile deschise, plus comenzile la furnizor. */
+  adminStock?(): Promise<StockOverview>;
+  /** Inventarul numărat (setează, nu adună) și stocul minim. */
+  setStock?(materialId: string, body: { quantity?: number; min_stock?: number }): Promise<StockOverview>;
+  /** Ciorne de comenzi la furnizor: din liniile date sau din tot ce lipsește. */
+  proposePurchaseOrders?(lines?: { material_id: string; sheets: number }[]): Promise<PurchaseOrder[]>;
+  purchaseOrderAction?(id: string, action: 'send' | 'receive' | 'cancel', note?: string): Promise<PurchaseOrder>;
+  purchaseOrderPdf?(id: string): Promise<NamedBlob>;
+  /** Toate ofertele firmei (o intrare pe ofertă, cu variantele ei). */
+  adminOffers?(): Promise<OfferRow[]>;
+  /** Firma confirmă sau refuză comanda acceptată de client. */
+  reviewOrder?(orderId: string, body: { decision: CompanyReview['decision']; note: string; delivery_date?: string | null }): Promise<void>;
+  /** Dosarele tuturor proiectelor. */
+  archive?(): Promise<ArchiveEntry[]>;
+  archiveFolder?(projectId: string): Promise<ArchiveFolder>;
+  archiveFile?(projectId: string, file: ArchiveFile): Promise<NamedBlob>;
+  archiveZip?(projectId: string): Promise<NamedBlob>;
 }
 
 /** Transportul AG-UI: POST /agent, răspuns text/event-stream. */

@@ -1,7 +1,7 @@
 // Șabloanele de mobilier pentru dormitor (aceleași limite ca în backend: app/domain/templates.py).
 // Formularul din chat și inspectorul le folosesc ca să nu ofere valori pe care validarea le respinge.
 
-export type FurnitureKind = 'wardrobe' | 'bed' | 'nightstand' | 'dresser' | 'desk' | 'bookcase' | 'tv_unit' | 'kitchen';
+export type FurnitureKind = 'wardrobe' | 'bed' | 'nightstand' | 'dresser' | 'desk' | 'bookcase' | 'tv_unit' | 'kitchen' | 'modular' | 'custom';
 
 export interface Template {
   kind: FurnitureKind;
@@ -70,10 +70,24 @@ export const TEMPLATES: Record<FurnitureKind, Template> = {
     defaults: { width_mm: 2400, height_mm: 2200, depth_mm: 600, shelves: 0, doors: 0, drawers: 0 },
     hint: 'Un front pe un perete, din module: corpuri jos cu blat, coloană pentru frigider, corpuri suspendate. Are formularul ei.',
   }),
+  modular: t({
+    kind: 'modular', name: 'Sistem modular', article: 'un sistem modular',
+    limits: { width: [300, 8000], height: [200, 2600], depth: [250, 650] },
+    shelves: [0, 0], doors: [0, 0], drawers: [0, 0],
+    defaults: { width_mm: 2400, height_mm: 2400, depth_mm: 600, shelves: 0, doors: 0, drawers: 0 },
+    hint: 'Segmente care se continuă (capăt stânga, mijloace, capăt dreapta, colț): nișă suspendată, bibliotecă, comodă TV, dressing, comodă. Le compune agentul din catalog.',
+  }),
+  custom: t({
+    kind: 'custom', name: 'Corp la comandă', article: 'un corp la comandă',
+    limits: { width: [100, 4000], height: [20, 2800], depth: [100, 4000] },
+    shelves: [0, 0], doors: [0, 0], drawers: [0, 0],
+    defaults: { width_mm: 1600, height_mm: 750, depth_mm: 800, shelves: 0, doors: 0, drawers: 0 },
+    hint: 'Compus de agent din piese libere (plăci și piese din catalog). Dimensiunile vin din piese.',
+  }),
 };
 
-/** Piesele din formularul de mobilier; bucătăria are formularul ei (KitchenBrief). */
-export const KINDS = (Object.keys(TEMPLATES) as FurnitureKind[]).filter((k) => k !== 'kitchen');
+/** Piesele din formularul de mobilier; bucătăria are formularul ei (KitchenBrief), sistemele modulare și corpurile la comandă le compune agentul. */
+export const KINDS = (Object.keys(TEMPLATES) as FurnitureKind[]).filter((k) => k !== 'kitchen' && k !== 'modular' && k !== 'custom');
 
 export const templateOf = (kind: string | null | undefined): Template => TEMPLATES[(kind as FurnitureKind) ?? 'wardrobe'] ?? TEMPLATES.wardrobe;
 

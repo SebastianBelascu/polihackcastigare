@@ -41,7 +41,7 @@ const SUGGEST = usingMock
     }
   : {
       empty: ['Adaugă mobilier', 'Adaugă bucătărie', 'Un pat de 160 × 200 din stejar natur', 'Ce materiale aveți?'],
-      design: ['Adaugă mobilier', 'Adaugă bucătărie', 'Pune o noptieră lângă pat', 'Calculează prețul'],
+      design: ['Adaugă mobilier', 'Adaugă bucătărie', 'Alege pe plan', 'Calculează prețul'],
       selected: ['Fă asta din stejar închis', 'Mai adaugă o poliță', 'Fă-l mai lat cu 10 cm'],
     };
 

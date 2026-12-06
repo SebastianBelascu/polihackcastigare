@@ -3,11 +3,13 @@ import { useApp } from './state/store';
 import { boot, refresh, signIn, signUp } from './state/actions';
 import { auth, usingMock } from './api';
 import { ActivityDrawer, Toast, TopBar } from './ui/parts/Chrome';
+import { HistoryPanel } from './ui/parts/History';
 import { RoomStep } from './ui/steps/RoomStep';
 import { DesignStep } from './ui/steps/DesignStep';
 import { OfferStep } from './ui/steps/OfferStep';
 import { OrderStep } from './ui/steps/OrderStep';
 import { Workshop } from './ui/workshop/Workshop';
+import { DocViewer } from './ui/parts/DocViewer';
 
 export default function App() {
   const ready = useApp((s) => s.ready);
@@ -60,7 +62,9 @@ export default function App() {
       <TopBar />
       {role === 'staff' ? <Workshop /> : step === 'camera' ? <RoomStep /> : step === 'mobilier' ? <DesignStep /> : step === 'oferta' ? <OfferStep /> : <OrderStep />}
       <ActivityDrawer />
+      {role === 'client' && <HistoryPanel />}
       <Toast />
+      {role === 'staff' && <DocViewer />}
     </div>
   );
 }

@@ -75,6 +75,8 @@ export interface AppState {
   surfaces: Record<string, SurfaceState>;
   activity: ActivityRow[];
   activityOpen: boolean;
+  /** Istoricul proiectelor (panoul „Proiectele mele”). */
+  historyOpen: boolean;
   busy: boolean;
   runStep: string | null;
   notice: Notice | null;
@@ -109,6 +111,7 @@ export const useApp = create<AppState>()(
       surfaces: {},
       activity: [],
       activityOpen: false,
+      historyOpen: false,
       busy: false,
       runStep: null,
       notice: null,

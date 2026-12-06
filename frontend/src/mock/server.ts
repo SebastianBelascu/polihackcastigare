@@ -8,14 +8,15 @@ import { config } from '../config';
 import type { AgUiEvent } from '../contract/agui';
 import type { Material } from '../contract/snapshot';
 import { db, emptyProject, now, resetDb, save, uid, type ProjectRow } from './db';
-import { aiUsage, available, commit, createQuote, orderFromQuote, orderView, publicSnapshot, recomputeEstimate, validateList, versionsOf } from './domain';
+import { aiUsage, available, commit, createQuote, headOf, orderFromQuote, orderView, publicSnapshot, recomputeEstimate, validateList, versionsOf } from './domain';
 import { confirmRoomGeometry, startReconstruction } from './roomService';
 import { runWorkflow } from './workflow';
-import { MATERIALS } from './engine/catalog';
-import { move, newWardrobe, resize, setMaterial } from './engine/wardrobe';
+import { MATERIALS, RATES } from './engine/catalog';
+import { buildFurniture, move, newWardrobe, resize, setMaterial } from './engine/wardrobe';
 import { prepare, renderDocument } from './agents/execution';
 import { assess } from './agents/pricingAgent';
 import { originOnWall, rectOutline, rotationForWall, walls } from '../lib/room';
+import * as office from './backoffice';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms * config.mockSpeed));
 const latency = () => sleep(120 + Math.random() * 120);
@@ -61,7 +62,42 @@ function refreshNeeds(o: (typeof db.orders)[string]) {
 export const mockBackend: Backend = {
   async listProjects() {
     await latency();
-    return Object.values(db.projects).map((p) => ({ project_id: p.id, title: p.title, status: publicSnapshot(p).status, updated_at: p.updated_at }));
+    return Object.values(db.projects)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .map((p) => {
+        const heads = Object.values(db.quotes).filter((q) => q.project_id === p.id && headOf(q.id)?.id === q.id);
+        const latest = heads.sort((a, b) => b.valid_until.localeCompare(a.valid_until))[0];
+        const o = p.order_id ? db.orders[p.order_id] : null;
+        const g = p.room.geometry;
+        const xs = g?.outline_mm.map((v) => v[0]) ?? [];
+        const zs = g?.outline_mm.map((v) => v[1]) ?? [];
+        return {
+          project_id: p.id,
+          title: p.title,
+          status: publicSnapshot(p).status,
+          updated_at: p.updated_at,
+          created_at: p.created_at,
+          summary: {
+            version_number: p.versions.find((v) => v.id === p.current_version_id)?.number ?? null,
+            furniture: p.furniture.map((f) => f.label),
+            room: g ? { width_mm: Math.max(...xs) - Math.min(...xs), depth_mm: Math.max(...zs) - Math.min(...zs), height_mm: g.height_mm, confirmed: p.room.measurements_status === 'confirmed' } : null,
+            offers: heads.length,
+            latest_quote: latest ? { id: latest.id, status: latest.status, total_minor: latest.total_minor, currency: latest.currency, created_at: latest.valid_until, variants: Math.max(1, latest.variants?.length ?? 0) } : null,
+            order: o ? { id: o.id, status: o.status, total_minor: o.total_minor, currency: 'RON' as const, accepted_at: o.created_at } : null,
+          },
+        };
+      });
+  },
+  async listQuotes(id) {
+    await latency();
+    const p = project(id);
+    return Object.values(db.quotes)
+      .filter((q) => q.project_id === id && headOf(q.id)?.id === q.id)
+      .sort((a, b) => b.valid_until.localeCompare(a.valid_until))
+      .map((q) => {
+        const v = p.versions.find((x) => x.id === q.version_id);
+        return { quote: q, created_at: new Date(Date.parse(q.valid_until) - RATES.quote_valid_days * 864e5).toISOString(), version_number: v?.number ?? null, room: p.room.geometry ?? null, furniture: (v?.furniture ?? []).map(buildFurniture) };
+      });
   },
   async createProject(b) {
     await latency();
@@ -143,6 +179,15 @@ export const mockBackend: Backend = {
       throw new ApiError(422, { code: 'VALIDATION_FAILED', message: issues[0]?.message ?? 'Modificarea nu trece validarea.', issues });
     }
     commit(p, list, `${f.label}: ${what.join(', ') || 'modificat'}`, 'client');
+    return publicSnapshot(p);
+  },
+  async removeFurniture(id, fid, b) {
+    await latency();
+    const p = project(id);
+    checkVersion(p, b.expected_version_id);
+    const f = p.furniture.find((x) => x.id === fid);
+    if (!f) throw new ApiError(404, { code: 'UNKNOWN_COMPONENT', message: 'Corpul nu mai există în versiunea curentă.' });
+    commit(p, p.furniture.filter((x) => x.id !== fid), `${f.label}: scos din proiect`, 'client');
     return publicSnapshot(p);
   },
   async listVersions(id) {
@@ -300,6 +345,7 @@ export const mockBackend: Backend = {
     refreshNeeds(o);
     if (o.status !== 'approved') throw new ApiError(409, { code: 'NOT_APPROVED', message: 'Documentația trebuie aprobată tehnic înainte de producție.' });
     if (o.payment.status !== 'confirmed') throw new ApiError(409, { code: 'NOT_PAID', message: 'Plata nu e confirmată.' });
+    if (o.company_review?.decision !== 'accepted') throw new ApiError(409, { code: 'NOT_CONFIRMED', message: 'Firma nu a confirmat încă comanda. Confirm-o din „De confirmat”.' });
     const missing = o.materials.filter((m) => m.missing > 0);
     if (missing.length) throw new ApiError(409, { code: 'MATERIAL_SHORTAGE', message: 'Nu sunt toate plăcile în stoc.' });
     for (const m of o.materials) db.inventory[m.material_id] = Math.max(0, (db.inventory[m.material_id] ?? 0) - m.sheets_needed);
@@ -312,6 +358,67 @@ export const mockBackend: Backend = {
     await latency();
     staffOnly();
     return Object.values(db.access_requests).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  },
+  // ---------- back office ----------
+  async adminOverview(days) {
+    await latency();
+    staffOnly();
+    return office.overview(days);
+  },
+  async adminStock() {
+    await latency();
+    staffOnly();
+    return office.stock();
+  },
+  async setStock(mid, b) {
+    await latency();
+    staffOnly();
+    return office.setStock(mid, b);
+  },
+  async proposePurchaseOrders(lines) {
+    await sleep(300);
+    staffOnly();
+    return office.proposePurchaseOrders(lines);
+  },
+  async purchaseOrderAction(id, action, note) {
+    await latency();
+    staffOnly();
+    const po = office.purchaseOrderAction(id, action, note);
+    if (action === 'receive') for (const o of Object.values(db.orders)) refreshNeeds(o);
+    return po;
+  },
+  async purchaseOrderPdf(id) {
+    staffOnly();
+    return office.purchaseOrderText(id);
+  },
+  async adminOffers() {
+    await latency();
+    staffOnly();
+    return office.offers();
+  },
+  async reviewOrder(oid, b) {
+    await sleep(250);
+    staffOnly();
+    office.reviewOrder(oid, b);
+    changed(db.orders[oid].project_id);
+  },
+  async archive() {
+    await latency();
+    staffOnly();
+    return office.archive();
+  },
+  async archiveFolder(pid) {
+    await latency();
+    staffOnly();
+    return office.folder(pid);
+  },
+  async archiveFile(pid, f) {
+    staffOnly();
+    return office.archiveFile(pid, f);
+  },
+  async archiveZip(pid) {
+    staffOnly();
+    return office.folderZip(pid);
   },
   async decideAccessRequest(rid, b) {
     await latency();
@@ -410,7 +517,9 @@ function seed() {
   o.status = 'in_production';
   o.production_authorized = true;
   o.created_at = new Date(Date.now() - 3 * 864e5).toISOString();
+  o.company_review = { decision: 'accepted', note: '', delivery_date: null, by_email: 'atelier@demo', at: o.created_at };
   save();
 }
 
 seed();
+office.seedHistory();

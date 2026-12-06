@@ -21,6 +21,9 @@ export const ROLE_RO: Record<PartRole, string> = {
   plinth: 'Plintă',
   countertop: 'Blat de bucătărie',
   appliance: 'Electrocasnic (loc rezervat)',
+  kitchen_module: 'Modul de bucătărie',
+  modular_family: 'Sistem modular',
+  modular_segment: 'Segment modular',
   other: 'Altele',
 };
 

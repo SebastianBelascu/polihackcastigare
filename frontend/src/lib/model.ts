@@ -49,3 +49,12 @@ export const isFront = (c: Component) => c.type === 'door' || c.type === 'drawer
 
 export const lei = (minor: number | null | undefined) => (minor == null ? '—' : `${new Intl.NumberFormat('ro-RO').format(Math.round(minor / 100))} lei`);
 export const cmLabel = (mm: number) => `${Math.round(mm / 10)} cm`;
+
+/** Mobilierul unei variante de ofertă: plăcile de corp trec în materialul variantei; spatele, blatul și accesoriile rămân. */
+export function swapMaterials(furniture: Furniture[], swaps: Record<string, string> | undefined): Furniture[] {
+  if (!swaps || !Object.keys(swaps).length) return furniture;
+  return furniture.map((f) => ({
+    ...f,
+    components: f.components.map((c) => ((c.kind ?? 'board') === 'board' && swaps[c.material_id] ? { ...c, material_id: swaps[c.material_id] } : c)),
+  }));
+}

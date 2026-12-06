@@ -124,6 +124,12 @@ export interface FurnitureOptions {
   door_style: 'panel' | 'glass' | 'mirror';
   door_accessory_id: string | null;
   rounded_end: { side: 'left' | 'right'; radius_mm: number } | null;
+  /** Compartimente (bibliotecă, comodă TV, dulap): separatoare verticale pe toată înălțimea. */
+  columns?: number | null;
+  /** polițe pe fiecare coloană, de la stânga la dreapta */
+  column_shelves?: number[];
+  /** lățimi relative ale coloanelor (gol = egale) */
+  column_widths_mm?: number[];
 }
 
 /**
@@ -262,6 +268,44 @@ export interface Quote {
   delivery_days: number | null;
   furniture_summary: string[];
   pdf_url: string | null;
+  /** Aceeași ofertă în alte materiale de corp, de la cea mai ieftină; clientul acceptă una. Gol = o singură variantă. */
+  variants?: QuoteVariant[];
+  /** Ultima trimitere pe email a ofertei. */
+  email?: QuoteEmail | null;
+  /** Când a fost emisă (backendul real o are pe rând; mock-ul o pune la creare). */
+  created_at?: string;
+}
+
+export interface QuoteVariant {
+  /** oferta (quote) a variantei: pe ea se face acceptarea */
+  quote_id: string;
+  /** Economic / Standard / Premium */
+  label: string;
+  /** materialele alese de client în proiect */
+  design: boolean;
+  /** material de corp din proiect → materialul variantei (gol pentru varianta proiectată) */
+  swaps: Record<string, string>;
+  body_material_ids: string[];
+  status: Quote['status'];
+  subtotal_minor: MoneyMinor;
+  tax_minor: MoneyMinor;
+  total_minor: MoneyMinor;
+  pdf_url: string | null;
+}
+
+export interface QuoteEmail {
+  status: 'sent' | 'failed' | 'not_configured';
+  to: string;
+  at: string;
+}
+
+/** O ofertă din istoricul proiectului, cu scena (camera + mobilierul) exact cum a fost ofertată. */
+export interface QuoteHistoryItem {
+  quote: Quote;
+  created_at: string;
+  version_number: number | null;
+  room: RoomGeometry | null;
+  furniture: Furniture[];
 }
 
 export type OrderStatus =
@@ -271,7 +315,9 @@ export type OrderStatus =
   | 'technical_review'
   | 'approved'
   | 'in_production'
-  | 'delivered';
+  | 'delivered'
+  /** firma a refuzat comanda acceptată de client (motivul e în company_review) */
+  | 'rejected';
 
 export interface OrderDocument {
   id: string;
@@ -351,6 +397,8 @@ export interface Order {
   furniture?: Furniture[];
   /** Doar pentru personalul firmei. Backendul nu trimite câmpul clientului. */
   internal?: InternalCosts;
+  /** Decizia firmei pe comanda acceptată de client; null = încă neconfirmată. */
+  company_review?: CompanyReview | null;
 }
 
 export interface InternalCosts {
@@ -397,6 +445,199 @@ export interface ProjectListItem {
   title: string;
   status: ProjectStatus;
   updated_at: string;
+  created_at?: string;
+  /** Ce arată istoricul fără să deschidă proiectul. */
+  summary?: ProjectSummary;
+}
+
+export interface ProjectSummary {
+  version_number: number | null;
+  /** numele corpurilor din versiunea curentă */
+  furniture: string[];
+  room: { width_mm: number | null; depth_mm: number | null; height_mm: number | null; confirmed: boolean } | null;
+  /** câte oferte s-au emis (variantele unei oferte se numără o dată) */
+  offers: number;
+  latest_quote: { id: string; status: string; total_minor: MoneyMinor; currency: Currency; created_at: string; variants: number } | null;
+  order: { id: string; status: string; total_minor: MoneyMinor; currency: Currency; accepted_at: string; company_review?: CompanyReview | null } | null;
+}
+
+// ---------- back office: privire de ansamblu, stoc, aprovizionare, confirmări, arhivă ----------
+
+/** Unde e o comandă din punctul de vedere al firmei. */
+export type OrderStage = 'to_confirm' | 'in_work' | 'production' | 'rejected';
+
+export interface CompanyReview {
+  decision: 'accepted' | 'rejected';
+  note: string;
+  /** termenul promis clientului, YYYY-MM-DD */
+  delivery_date: string | null;
+  by_email?: string | null;
+  at: string;
+}
+
+export interface PeriodStats {
+  days: number;
+  offers: number;
+  orders: number;
+  confirmed: number;
+  offered_minor: MoneyMinor;
+  ordered_minor: MoneyMinor;
+  conversion_pct: number | null;
+}
+
+export interface AdminOverview {
+  generated_at: string;
+  periods: Record<'week' | 'month' | 'quarter' | 'year' | 'all', PeriodStats>;
+  series: { days: number; bucket: 'day' | 'week' | 'month'; points: { start: string; offers: number; orders: number; offered_minor: MoneyMinor }[] };
+  stages: Partial<Record<OrderStage, number>>;
+  awaiting_client: number;
+  to_confirm: number;
+  stock_alerts: number;
+  furniture: { name: string; count: number }[];
+}
+
+export interface StockOrderNeed {
+  order_id: string;
+  number: string;
+  project_id: string;
+  project_name: string;
+  client: string;
+  stage: OrderStage;
+  accepted_at: string;
+  sheets: number;
+}
+
+export interface StockRow {
+  material_id: string;
+  name: string;
+  type: string;
+  thickness_mm: number;
+  sheet_mm: number[];
+  /** plăci fizic în depozit */
+  on_hand: number;
+  /** cerute de comenzile deschise */
+  reserved: number;
+  free: number;
+  /** pe drum: comenzi la furnizor trimise, nerecepționate */
+  on_order: number;
+  in_draft: number;
+  min_stock: number;
+  /** cât trebuie comandat ca să acopere comenzile și stocul minim */
+  to_order: number;
+  status: 'ok' | 'low' | 'short';
+  locations: string[];
+  updated_at: string | null;
+  supplier: { id: string; name: string; article_code: string; price_minor: MoneyMinor; stock: number | null } | null;
+  orders: StockOrderNeed[];
+}
+
+export interface PurchaseOrderLine {
+  material_id: string;
+  name: string;
+  article_code: string;
+  thickness_mm: number;
+  sheet_mm: number[];
+  sheets: number;
+  unit_price_minor: MoneyMinor;
+  total_minor: MoneyMinor;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  number: string;
+  status: 'draft' | 'sent' | 'received' | 'cancelled';
+  supplier_id: string;
+  supplier: string;
+  lines: PurchaseOrderLine[];
+  total_minor: MoneyMinor;
+  currency: Currency;
+  note: string;
+  created_at: string;
+  sent_at: string | null;
+  received_at: string | null;
+}
+
+export interface StockOverview {
+  materials: StockRow[];
+  purchase_orders: PurchaseOrder[];
+}
+
+export interface OfferRow {
+  id: string;
+  number: string;
+  project_id: string;
+  project_name: string;
+  stage: 'awaiting_client' | 'accepted' | 'superseded' | 'expired' | 'rejected';
+  client: string;
+  client_email: string | null;
+  created_at: string;
+  valid_until: string;
+  currency: Currency;
+  total_minor: MoneyMinor;
+  min_minor: MoneyMinor;
+  max_minor: MoneyMinor;
+  variants: { quote_id: string; label: string; total_minor: MoneyMinor; status: string; pdf_asset_id: string | null }[];
+  pdf_asset_id: string | null;
+  furniture: string[];
+  order: { id: string; stage: OrderStage; accepted_at: string; company_review: CompanyReview | null; total_minor: MoneyMinor; chosen: string | null } | null;
+}
+
+export interface ArchiveOrderRef {
+  id: string;
+  number: string;
+  stage: OrderStage;
+  total_minor: MoneyMinor;
+  accepted_at: string;
+  company_review?: CompanyReview | null;
+}
+
+export interface ArchiveEntry {
+  project_id: string;
+  name: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  client: string;
+  client_email: string | null;
+  city: string | null;
+  offers: number;
+  files: number;
+  order: ArchiveOrderRef | null;
+}
+
+export interface ArchiveFile {
+  id: string;
+  name: string;
+  /** asset = fișier stocat; generated = scris la cerere din datele proiectului */
+  source: 'asset' | 'generated';
+  asset_id?: string;
+  kind: string;
+  mime: string;
+  size: number | null;
+  created_at: string | null;
+  /** document intern (nu se dă clientului) */
+  internal: boolean;
+  note: string | null;
+}
+
+export interface ArchiveFolder {
+  project_id: string;
+  name: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  client: string;
+  client_email: string | null;
+  client_details: ClientDetails | null;
+  versions: number;
+  order: ArchiveOrderRef | null;
+  sections: { key: string; title: string; files: ArchiveFile[] }[];
+}
+
+/** Un fișier descărcat, cu numele dat de server. */
+export interface NamedBlob {
+  name: string;
+  blob: Blob;
 }
 
 export interface ApiErrorBody {
@@ -408,7 +649,7 @@ export interface ApiErrorBody {
 
 // ---------- catalog: tipuri de componente și accesorii (editate de admin în Atelier) ----------
 
-export type PartRole = 'leg' | 'door' | 'shelf' | 'side' | 'top' | 'back' | 'drawer_front' | 'plinth' | 'countertop' | 'appliance' | 'other';
+export type PartRole = 'leg' | 'door' | 'shelf' | 'side' | 'top' | 'back' | 'drawer_front' | 'plinth' | 'countertop' | 'appliance' | 'kitchen_module' | 'modular_family' | 'modular_segment' | 'other';
 export type AccessoryCategory = 'handle' | 'glass_door' | 'glass_panel' | 'mirror' | 'other';
 
 export interface ComponentTypeRow {
@@ -425,6 +666,8 @@ export interface ComponentTypeRow {
   price_minor: number | null;
   currency: string;
   active: boolean;
+  /** specificația (modul de bucătărie, familie sau segment modular): lățimi, rețetă, poziție */
+  properties?: Record<string, unknown>;
 }
 
 export interface AccessoryRow {
