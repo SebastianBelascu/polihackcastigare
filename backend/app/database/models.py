@@ -262,6 +262,24 @@ class Order(Identity, Base):
     delivery_address: Mapped[dict] = mapped_column(Json, default=dict)
     idempotency_key: Mapped[str] = mapped_column(unique=True)
     accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # The firm's confirmation of an order the client accepted online: decision ("accepted" or
+    # "rejected"), who decided, when, the note and the promised delivery date. None = not yet.
+    company_review: Mapped[dict | None] = mapped_column(Json, nullable=True)
+
+
+class PurchaseOrder(Identity, Created, Base):
+    """A replenishment order to a supplier, proposed from the stock shortfall and sent by a
+    person. Receiving it adds its sheets to the warehouse inventory."""
+    __tablename__ = "purchase_orders"
+    supplier_id: Mapped[str] = mapped_column(ForeignKey("suppliers.id"), index=True)
+    status: Mapped[str] = mapped_column(default="draft")  # draft, sent, received, cancelled
+    lines: Mapped[list] = mapped_column(Json, default=list)
+    total_minor: Mapped[int] = mapped_column(BigInteger, default=0)
+    currency: Mapped[str] = mapped_column(default="RON")
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ExecutionAssessment(Identity, Created, Base):

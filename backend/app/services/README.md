@@ -25,7 +25,7 @@ Cheile de idempotency nu pot fi reutilizate cu alt input. Modificările pe selec
 
 1. `order_context` încarcă snapshotul acceptat și datele BOM/nesting asociate.
 2. Sunt determinate blocajele tehnice reale ale șablonului.
-3. Motoarele de export generează CSV, DXF și PDF; pachetul include și nesting JSON.
+3. Motoarele de export generează Excel (.xlsx), DXF și PDF; pachetul include și nesting JSON.
 4. Asset-urile sunt încărcate în Storage privat, iar DB păstrează cheile și checksumurile.
 5. Descărcarea folosește URL-uri semnate după verificarea drepturilor în API.
 

@@ -1,7 +1,7 @@
 """Behavioral tests for geometry, versions, pricing, immutable orders and access boundaries."""
 
 from copy import deepcopy
-from io import StringIO
+from io import BytesIO, StringIO
 
 import ezdxf
 import pytest
@@ -12,7 +12,7 @@ from app.services.commercial import accept_quote, create_quote, finish_estimate,
 from app.database.session import uid
 from app.services.documents import csv_bytes, dxf_bytes, pdf_bytes
 from app.domain.engines import derive_bom, nest, validate, wardrobe
-from app.database.models import BOMItem, Project, ProjectVersion, User
+from app.database.models import BOMItem, Project, ProjectVersion, User, ValidationResult
 from app.services.projects import (
     candidate, commit, construction_rules, create_project, materials_map, propose_add,
     propose_edit, public_snapshot,
@@ -268,6 +268,7 @@ def test_move_furniture_is_validated_like_any_candidate(db, actor):
         propose_move(db, actor, project.id, version.id, moved_id, [0, 0, 0], uid())
     assert exc.value.status_code == 422
 
+
     # The REST edit path (drag in 3D) moves the parent of the selected component.
     door_id = original["components"][-1]["id"]
     dragged = propose_edit(db, actor, project.id, version.id, [door_id],
@@ -276,6 +277,25 @@ def test_move_furniture_is_validated_like_any_candidate(db, actor):
     assert dragged.proposed_snapshot["furniture"][0]["position_mm"] == [300.0, 0.0, 0.0]
     moved_version = commit(db, actor, dragged.id, "Moved")
     assert moved_version.snapshot["furniture"][0]["position_mm"] == [300.0, 0.0, 0.0]
+
+def test_removing_furniture_is_a_new_version_that_undo_restores(db, actor):
+    from app.services.projects import propose_remove
+    project = create_project(db, actor, "Remove", Snapshot())
+    added = propose_add(db, actor, project.id, project.current_version_id,
+                        parameters().model_dump(mode="json"), [0, 0, 0], uid())
+    version = commit(db, actor, added.id, "Wardrobe")
+    furniture_id = version.snapshot["furniture"][0]["id"]
+    removed = propose_remove(db, actor, project.id, version.id, furniture_id, uid())
+    assert removed.status == "valid" and removed.proposed_snapshot["furniture"] == []
+    empty = commit(db, actor, removed.id, "Furniture removed")
+    assert empty.version_number == version.version_number + 1
+    with pytest.raises(HTTPException) as exc:
+        propose_remove(db, actor, project.id, empty.id, furniture_id, uid())
+    assert exc.value.status_code == 404
+    # undo = restoring the previous version, as POST /versions/restore does
+    undo = candidate(db, actor, project.id, empty.id, Snapshot.model_validate(version.snapshot), uid())
+    back = commit(db, actor, undo.id, "Restored", restored_from=version.id)
+    assert [f["id"] for f in back.snapshot["furniture"]] == [furniture_id]
 
 
 def test_one_order_per_project(db, actor):
@@ -351,6 +371,42 @@ def test_bedroom_templates_build_valid_panels_inside_their_footprint(db, kind):
         assert sum(c.type == "drawer_front" for c in furniture.components) == p.drawers
 
 
+def _overlap(a, b):
+    """Two panel boxes go into each other (touching faces do not count)."""
+    return all(min(a[i + 3], b[i + 3]) - max(a[i], b[i]) > 0.01 for i in range(3))
+
+
+@pytest.mark.parametrize("kind", ["bookcase", "wardrobe", "tv_unit"])
+def test_columns_cut_shelves_between_dividers_without_overlap(db, kind):
+    from app.domain.schemas import FurnitureParameters, Room
+    from app.domain.templates import build
+    size = {"bookcase": (1200, 2000, 350), "wardrobe": (1500, 2200, 600),
+            "tv_unit": (1800, 500, 400)}[kind]
+    shelves = {"bookcase": [4, 0, 6], "wardrobe": [3, 0, 5], "tv_unit": [1, 0, 1]}[kind]
+    p = FurnitureParameters(width_mm=size[0], height_mm=size[1], depth_mm=size[2], shelves=1,
+                            doors=0, columns=3, column_shelves=shelves, column_widths_mm=[1, 2, 1],
+                            material_id=catalog_id("pal_white"),
+                            back_material_id=catalog_id("hdf_back"))
+    furniture = build(kind, p, uid())
+    parts = furniture.components
+    assert sum(c.type == "divider" for c in parts) == 2
+    assert sum(c.type == "shelf" for c in parts) == sum(shelves)
+    inner = [_world_box(c) for c in parts if c.type in ("divider", "shelf")]
+    for i, a in enumerate(inner):
+        for b in inner[i + 1:]:
+            assert not _overlap(a, b), (a, b)
+    middle = [c for c in parts if c.name.startswith("shelf_1_")][0].outline_mm[1][0]
+    assert middle == pytest.approx((size[0] - 4 * 18) / 4)  # widths 1:2:1 of the inner space
+    room = Room(width_mm=4000, height_mm=2700, depth_mm=4000, measurements_status="confirmed")
+    rules, mats = construction_rules(db), materials_map(db)
+    assert validate(Snapshot(room=room, furniture=[furniture]), rules, mats)["status"] == "valid"
+    # too many columns for the width is reported, not built into overlapping boards
+    narrow = build(kind, p.model_copy(update={"columns": 12, "column_shelves": [],
+                                              "column_widths_mm": []}), uid())
+    issues = validate(Snapshot(room=room, furniture=[narrow]), rules, mats)["issues"]
+    assert any(i["code"] == "TEMPLATE_OPTION" and "column" in i["message"] for i in issues)
+
+
 def test_template_options_and_automatic_placement(db, actor):
     from app.domain.schemas import FurnitureParameters, Room
     from app.domain.templates import build
@@ -395,11 +451,44 @@ def test_romanian_cui_check_digit_and_client_details():
     assert company.cui == "RO12345674"
 
 
-def test_commercial_documents_and_accounting_csv(db, actor):
+def test_bom_lists_edge_banding_hardware_and_accessories():
+    from uuid import uuid4
+    from app.domain.hardware import hardware_lines, hinges_per_door, slide_length
+    from app.domain.schemas import FurnitureParameters
+    from app.domain.templates import build
+    from app.services.commercial_docs import bom_xlsx
+    from app.services.xlsx import read_table
+    assert [hinges_per_door(h) for h in (700, 1200, 1900, 2200)] == [2, 3, 4, 5]
+    assert slide_length(420) == 400 and slide_length(100) == 250
+    mat, back = str(uuid4()), str(uuid4())
+    dresser = build("dresser", FurnitureParameters(
+        width_mm=1000, height_mm=900, depth_mm=450, doors=0, drawers=4, shelves=0,
+        material_id=mat, back_material_id=back), str(uuid4()))
+    wardrobe = build("wardrobe", FurnitureParameters(
+        width_mm=1200, height_mm=2200, depth_mm=600, doors=2, shelves=3,
+        material_id=mat, back_material_id=back), str(uuid4()))
+    snapshot = {"furniture": [dresser.model_dump(mode="json"), wardrobe.model_dump(mode="json")]}
+    lines = {line["code"]: line for line in hardware_lines(snapshot)}
+    assert lines["FER-GLS-400"]["quantity"] == 4                     # one pair per drawer
+    assert lines["FER-BAL-110"]["quantity"] == 2 * 5                 # 2196 mm doors: 5 hinges
+    assert lines["ACC-SUP-POL"]["quantity"] == 4 * 3                 # 4 pins per shelf
+    assert lines["FER-CONF-750"]["quantity"] == lines["ACC-CAP-CONF"]["quantity"] > 0
+    assert lines["CANT-ABS-2"]["quantity"] > 0 and lines["CANT-ABS-08"]["quantity"] > 0
+    assert lines["ACC-ANTI-RAS"]["quantity"] == 1                    # only the wardrobe is tall
+    order = type("O", (), {"id": uuid4().hex, "accepted_at": None})()
+    header, rows = read_table(bom_xlsx(order, [], {}, {}, {}, snapshot=snapshot))
+    assert header[1] == "Categorie" and header[-1] == "Baza de calcul"
+    assert {r["Categorie"] for r in rows} == {"Cant", "Feronerie", "Accesorii"}
+    assert all(isinstance(r["Cantitate"], (int, float)) for r in rows)  # numbers, not text
+
+
+def test_commercial_documents_and_accounting_export(db, actor):
     from app.database.models import PriceEstimate, Quote
     from app.services.commercial_docs import (
-        cut_list_csv, offer_pdf, order_pdf, orders_csv, production_report_pdf,
+        cut_list_xlsx, offer_pdf, order_pdf, orders_xlsx, production_report_pdf,
     )
+    from openpyxl import load_workbook
+    from app.services.xlsx import read_table
     project, version = designed_project(db, actor)
     prepared = prepare_estimate(db, actor, project.id, version.id)
     estimate = finish_estimate(db, actor, prepared, assessment())
@@ -420,17 +509,24 @@ def test_commercial_documents_and_accounting_csv(db, actor):
                                    {"explanation": "Verificat", "operation_plan": ["Debitare"]},
                                    ["Găurile pentru balamale trebuie definite"])
     assert report.startswith(b"%PDF-")
-    cut = cut_list_csv(order, version, items, materials, client)
-    assert cut.startswith(b"\xef\xbb\xbf")  # BOM so Excel opens ș/ț correctly
-    lines = cut.decode("utf-8-sig").splitlines()
-    assert lines[0].split(";")[:5] == ["Nr", "Comanda", "Client", "Corp", "Piesa"]
-    assert len(lines) == len(items) + 1 and "Mobila Ana SRL" in lines[1]
-    export = orders_csv([{"order": order, "quote": quote, "estimate": estimate, "client": client,
-                          "products": ["Dulap 90 × 200 × 55 cm"], "paid_minor": 0,
-                          "status": order.status}]).decode("utf-8-sig").splitlines()
-    row = dict(zip(export[0].split(";"), export[1].split(";")))
-    assert row["Tip client"] == "PJ" and row["CUI/CNP"] == "RO12345674"
-    assert "," in row["Total cu TVA"] or row["Total cu TVA"].isdigit()
+    cut = cut_list_xlsx(order, version, items, materials, client)
+    header, rows = read_table(cut)
+    assert header[:3] == ["Nr", "Corp", "Piesă"] and len(rows) == len(items)
+    assert sum(r["Buc."] for r in rows) == sum(i.quantity for i in items)
+    sheet = load_workbook(BytesIO(cut))["Lista de debitare"]
+    assert sheet["A1"].value == "Lista de debitare" and "Mobila Ana SRL" in sheet["A2"].value
+    assert sheet.freeze_panes and sheet.print_title_rows
+    totals = [c.value for row in sheet.iter_rows() for c in row
+              if str(c.value).startswith("=SUBTOTAL(109,")]
+    assert len(totals) == 2  # pieces and area, following the filters
+    _, per_material = read_table(cut, 1)
+    assert sum(r["Bucăți"] for r in per_material) == sum(r["Buc."] for r in rows)
+    export = orders_xlsx([{"order": order, "quote": quote, "estimate": estimate, "client": client,
+                           "products": ["Dulap 90 × 200 × 55 cm"], "paid_minor": 0,
+                           "status": order.status}])
+    _, (row,) = read_table(export)
+    assert row["Tip client"] == "PJ" and row["CUI"] == "RO12345674"
+    assert row["Total cu TVA"] == quote.total_minor / 100
 
 
 def test_polygon_room_validation_and_rotated_placement(db, actor):
@@ -504,7 +600,8 @@ def test_bought_parts_rounded_corner_and_their_price(db, actor):
     from app.domain.schemas import FurnitureParameters
     from app.domain.templates import build
     from app.services.catalog import catalog_lookup
-    from app.services.commercial_docs import cut_list_csv
+    from app.services.commercial_docs import cut_list_xlsx
+    from app.services.xlsx import read_table
     handle, glass = catalog_id("accessory:handle_bar_160"), catalog_id("accessory:glass_door_4")
     base = {"material_id": catalog_id("pal_white"), "back_material_id": catalog_id("hdf_back")}
     with pytest.raises(ValidationError):
@@ -564,8 +661,9 @@ def test_bought_parts_rounded_corner_and_their_price(db, actor):
     assert len(bulges) == 1 and abs(bulges[0] - 0.4142) < 1e-3
     version = db.get(ProjectVersion, version_id)
     order = type("O", (), {"id": uid(), "accepted_at": None})()
-    cut = cut_list_csv(order, version, items, materials_map(db), {}).decode("utf-8-sig").splitlines()
-    assert cut[0].endswith("Raza colt (mm)") and sum(line.endswith(";150") for line in cut) == 1
+    header, cut = read_table(cut_list_xlsx(order, version, items, materials_map(db), {}))
+    assert header[-3:] == ["Rază colț (mm)", "Suprafață (mp)", "Placa"]
+    assert [r["Rază colț (mm)"] for r in cut if r["Rază colț (mm)"]] == [150]
 
 
 def test_kitchen_run_leaves_appliance_niches_and_prices_without_appliances(db, actor):
@@ -628,3 +726,480 @@ def test_kitchen_run_leaves_appliance_niches_and_prices_without_appliances(db, a
     estimate = finish_estimate(db, actor, prepare_estimate(db, actor, project.id, version.id),
                                assessment())
     assert estimate.status == "complete" and estimate.cost_breakdown["accessories"] > 0
+
+
+def plan_of(packed: dict) -> dict:
+    """A nesting result in the shape nesting_plan() reads back from the database."""
+    sheets = [{**sheet, "placements": []} for sheet in packed["sheets"]]
+    for p in packed["placements"]:
+        sheets[p["sheet_index"]]["placements"].append(
+            {k: v for k, v in p.items() if k != "sheet_index"})
+    return {"sheets": sheets}
+
+
+def test_dxf_is_the_cutting_plan_with_every_instance(db):
+    from app.services.commercial_docs import sheet_numbers
+    items = derive_bom(Snapshot(furniture=[wardrobe(parameters(), uid())]))
+    for item in items:
+        item["id"] = uid()
+    items[0]["quantity"] = 3  # Three identical shelves: the drawing must show all three.
+    mats = materials_map(db)
+    packed = nest(items, mats)
+    plan = plan_of(packed)
+    instances = sum(i["quantity"] for i in items)
+    assert len(packed["placements"]) == instances
+    doc = ezdxf.read(StringIO(dxf_bytes(items, plan, mats).decode()))
+    space = doc.modelspace()
+    sheets = space.query('LWPOLYLINE[layer=="PLACI"]')
+    pieces = space.query('LWPOLYLINE[layer!="PLACI"]')
+    assert len(sheets) == len(packed["sheets"]) and len(pieces) == instances
+    # Every piece lies inside a sheet outline of its material, at its planned offset.
+    boxes = []
+    for sheet in sheets:
+        xs, ys = zip(*[(x, y) for x, y, *_ in sheet.get_points()])
+        boxes.append((min(xs), min(ys), max(xs), max(ys)))
+    for piece in pieces:
+        xs, ys = zip(*[(x, y) for x, y, *_ in piece.get_points()])
+        assert any(bx <= min(xs) and by <= min(ys) and max(xs) <= bX and max(ys) <= bY
+                   for bx, by, bX, bY in boxes)
+    labels = [t.dxf.text for t in space.query("TEXT")]
+    assert sum("#" in label and "/3" in label for label in labels) == 3
+    assert sum("placa" in label for label in labels) == len(packed["sheets"])
+    # Without a plan every instance is still drawn, once per unit of quantity.
+    flat = ezdxf.read(StringIO(dxf_bytes(items).decode()))
+    assert len(flat.modelspace().query('LWPOLYLINE[layer!="PLACI"]')) == instances
+    # The cut list names the sheet of every instance.
+    on_sheet = sheet_numbers(plan)
+    assert len(on_sheet[items[0]["id"]]) == 3
+    assert sum(len(v) for v in on_sheet.values()) == instances
+
+
+def test_stored_cutting_plan_feeds_the_dxf(db, actor):
+    from app.services.documents import nesting_plan
+    project, version = designed_project(db, actor)
+    prepared = prepare_estimate(db, actor, project.id, version.id)
+    items = db.scalars(select(BOMItem).where(BOMItem.bom_id == prepared["bom_id"])).all()
+    plan = nesting_plan(db, prepared["nesting_job_id"])
+    assert len(plan["sheets"]) == prepared["summary"]["sheet_count"]
+    doc = ezdxf.read(StringIO(dxf_bytes(items, plan, materials_map(db)).decode()))
+    assert len(doc.modelspace().query('LWPOLYLINE[layer!="PLACI"]')) == len(items)
+    assert len(doc.modelspace().query('LWPOLYLINE[layer=="PLACI"]')) == len(plan["sheets"])
+
+
+def test_offer_has_three_material_tiers_and_one_is_accepted(db, actor):
+    from app.database.models import PriceEstimate, Quote
+    from app.services.commercial import quote_group
+    from app.services.documents import order_context
+    project, version = designed_project(db, actor)  # Body in white PAL, the cheapest board.
+    estimate = finish_estimate(db, actor, prepare_estimate(db, actor, project.id, version.id),
+                               assessment())
+    quote = create_quote(db, actor, project.id, estimate.id, version.id, uid())
+    group = quote_group(db, quote)
+    assert [q.variant["label"] for q in group] == ["Economic", "Standard", "Premium"]
+    assert [q.total_minor for q in group] == sorted(q.total_minor for q in group)
+    assert len({q.total_minor for q in group}) == 3
+    economic, standard, premium = group
+    assert economic.id == quote.id and economic.variant["design"]
+    # Premium is the dearest 18 mm board the catalog sells (whichever the shop has added).
+    from app.cli.seed import MATERIALS
+    dearest = catalog_id(max((m for m in MATERIALS if m[1] == 18), key=lambda m: m[2])[0])
+    assert premium.variant["body_material_ids"] == [dearest]
+    boards = [c for f in premium.specifications_snapshot["furniture"] for c in f["components"]
+              if c["material_id"] in (catalog_id("pal_white"), dearest)]
+    assert boards and all(c["material_id"] == dearest for c in boards)
+    back = catalog_id("hdf_back")
+    assert any(c["material_id"] == back for f in premium.specifications_snapshot["furniture"]
+               for c in f["components"])  # Backs keep their material.
+    # Tier estimates never replace the project's own price.
+    assert db.get(PriceEstimate, premium.estimate_id).variant_of == estimate.id
+    assert public_snapshot(db, actor, project.id)["estimate"]["id"] == estimate.id
+    assert public_snapshot(db, actor, project.id)["quote_id"] == quote.id
+    # Accepting the premium tier orders it at its price and declines the others.
+    order = accept_quote(db, actor, premium.id, uid())
+    assert order.total_minor == premium.total_minor
+    db.expire_all()
+    assert [db.get(Quote, q.id).status for q in group] == ["superseded", "superseded", "accepted"]
+    items = order_context(db, actor, order.id)["items"]
+    assert {str(i.material_id) for i in items} <= {dearest, back}
+    assert public_snapshot(db, actor, project.id)["order_id"] == order.id
+
+
+def test_offer_email_lists_every_tier_with_its_pdf(db, actor, monkeypatch):
+    import asyncio
+    from app.services import mailer
+    from app.services.offer_email import email_offer
+    project, version = designed_project(db, actor)
+    estimate = finish_estimate(db, actor, prepare_estimate(db, actor, project.id, version.id),
+                               assessment())
+    quote = create_quote(db, actor, project.id, estimate.id, version.id, uid())
+    # Without SMTP nothing leaves; the attempt is still recorded for the client to see.
+    monkeypatch.setattr(mailer, "configured", lambda: False)
+    entry = asyncio.run(email_offer(db, quote, "ana@example.com", {"name": "Ana"}))
+    assert entry["status"] == "not_configured"
+    sent = []
+    monkeypatch.setattr(mailer, "send", sent.append)
+    entry = asyncio.run(email_offer(db, quote, "ana@example.com", {"name": "Ana"}))
+    assert entry["status"] == "sent" and entry["to"] == "ana@example.com"
+    message = sent[0]
+    assert message["To"] == "ana@example.com" and "Oferta OF-" in message["Subject"]
+    pdfs = [a for a in message.iter_attachments() if a.get_content_type() == "application/pdf"]
+    assert len(pdfs) == 3 and all(a.get_content().startswith(b"%PDF-") for a in pdfs)
+    text = message.get_body(("plain",)).get_content()
+    assert "Economic" in text and "Standard" in text and "Premium" in text
+    assert [e["status"] for e in db.get(type(quote), quote.id).email_log] == ["not_configured", "sent"]
+
+
+def test_project_history_summary(db, actor):
+    from app.services.projects import project_summary
+    project, version = designed_project(db, actor)
+    summary = project_summary(db, project)
+    assert summary["furniture"] and summary["offers"] == 0 and summary["order"] is None
+    estimate = finish_estimate(db, actor, prepare_estimate(db, actor, project.id, version.id),
+                               assessment())
+    quote = create_quote(db, actor, project.id, estimate.id, version.id, uid())
+    summary = project_summary(db, project)
+    assert summary["offers"] == 1 and summary["latest_quote"]["id"] == quote.id
+    assert summary["latest_quote"]["variants"] == 3
+    order = accept_quote(db, actor, quote.id, uid())
+    assert project_summary(db, project)["order"]["id"] == order.id
+
+
+def test_modern_l_kitchen_units_come_from_the_catalog(db, actor):
+    """Corner unit, oven tower, open shelves, two-tone fronts and a Gola profile, all read from
+    the catalog rows the seed writes (role kitchen_module, accessories, appliance sizes)."""
+    from app.domain.schemas import FurnitureParameters, Room
+    from app.domain.templates import build
+    from app.services.catalog import catalog_lookup
+    catalog = catalog_lookup(db)
+    assert {"corner_base", "oven_tower", "dishwasher"} <= {
+        r["properties"]["module"] for r in catalog["component_types"].values()
+        if r["role"] == "kitchen_module"}
+    modules = [{"type": "oven_tower", "width_mm": 600},
+               {"type": "base_drawers", "width_mm": 600, "upper": "shelves"},
+               {"type": "sink_base", "width_mm": 800, "upper": "cabinet"},
+               {"type": "corner_base", "width_mm": 1000, "upper": "cabinet"}]
+    gola = catalog_id("accessory:handle_gola_black")
+    p = FurnitureParameters(width_mm=3000, height_mm=2200, depth_mm=600, shelves=0, doors=0,
+                            modules=modules, worktop_material_id=catalog_id("blat_piatra_alba"),
+                            handle_id=gola, material_id=catalog_id("pal_alb_mat"),
+                            front_material_id=catalog_id("pal_salvie"),
+                            upper_front_material_id=catalog_id("pal_nuc"),
+                            back_material_id=catalog_id("hdf_back"))
+    k = build("kitchen", p, uid(), catalog=catalog)
+    by = {c.name: c for c in k.components}
+    assert {"m1_oven", "m1_microwave"} <= set(by)               # eye-level oven + microwave
+    assert by["m1_oven"].position_mm[1] >= 800
+    assert str(by["m2_open_shelf_1"].material_id) == catalog_id("pal_nuc")
+    assert str(by["m2_drawer_1"].material_id) == catalog_id("pal_salvie")   # two-tone fronts
+    assert str(by["m3_upper_door_1"].material_id) == catalog_id("pal_nuc")
+    assert str(by["m3_left"].material_id) == catalog_id("pal_alb_mat")      # body stays white
+    filler = by["m4_filler"]                                           # blind side at the corner
+    assert filler.position_mm[0] > by["m4_door_1"].position_mm[0]
+    handles = [c for c in k.components if c.type == "handle"]
+    assert handles and all(c.catalog_ref == str(gola) for c in handles)
+    assert by["m2_drawer_1_handle"].outline_mm[1][0] == by["m2_drawer_1"].outline_mm[1][0]
+    room = Room(width_mm=4000, height_mm=2600, depth_mm=3000, measurements_status="confirmed")
+    rules, mats = construction_rules(db), materials_map(db)
+    result = validate(Snapshot(room=room, furniture=[k]), rules, mats, catalog)
+    assert result["status"] == "valid", result["issues"]
+    # a corner unit in the middle of a run, or a type the catalog does not have, is reported
+    bad = p.model_copy(update={"modules": [p.modules[3], p.modules[1], p.modules[2],
+                                           p.modules[0].model_copy(update={"type": "spaceship"})]})
+    messages = [i["message"] for i in validate(Snapshot(room=room, furniture=[
+        build("kitchen", bad, uid(), catalog=catalog)]), rules, mats, catalog)["issues"]]
+    assert any("unknown unit type 'spaceship'" in m for m in messages)
+    middle = p.model_copy(update={"modules": [p.modules[1], p.modules[3], p.modules[2],
+                                              p.modules[0]]})
+    messages = [i["message"] for i in validate(Snapshot(room=room, furniture=[
+        build("kitchen", middle, uid(), catalog=catalog)]), rules, mats, catalog)["issues"]]
+    assert any("corner unit goes at the start or the end" in m for m in messages)
+
+
+@pytest.mark.parametrize("family", ["nisa_deschisa", "biblioteca_modulara", "comoda_tv_suspendata",
+                                    "dressing_modular", "comoda_modulara"])
+def test_modular_segments_continue_each_other_and_turn_the_corner(db, family):
+    """Every catalog family as left end + every middle + right end, and as corner + middle +
+    right end: boards never go into each other, the piece is valid in a room."""
+    from app.domain.schemas import FurnitureParameters, Room
+    from app.domain.templates import build, footprint, modular_defs
+    from app.services.catalog import catalog_lookup
+    catalog = catalog_lookup(db)
+    families, segments = modular_defs(catalog)
+    fam = families[family]
+    own = {k: v for k, v in segments.items() if v["family"] == family}
+    pick = lambda part: [k for k, v in own.items() if v["part"] == part]  # noqa: E731
+    rooms = Room(width_mm=7000, height_mm=2700, depth_mm=5000, measurements_status="confirmed")
+    rules, mats = construction_rules(db), materials_map(db)
+    for order in ([pick("left")[0], *pick("middle"), pick("right")[0]],
+                  [pick("corner")[0], pick("middle")[0], pick("right")[0]]):
+        modules = [{"type": k, "width_mm": own[k]["width_mm"]} for k in order]
+        p = FurnitureParameters(width_mm=sum(m["width_mm"] for m in modules),
+                                height_mm=fam["height_mm"], depth_mm=fam["depth_mm"],
+                                lift_mm=fam["lift_mm"], shelves=0, doors=0, family=family,
+                                modules=modules, material_id=catalog_id("pal_cashmere"),
+                                accent_material_id=catalog_id("pal_nuc"),
+                                back_material_id=catalog_id("hdf_back"),
+                                handle_id=catalog_id("accessory:handle_gola_black"))
+        piece = build("modular", p, uid(), catalog=catalog)
+        assert piece.name == fam["name"]
+        boards = [c for c in piece.components if c.kind == "board" and c.type != "back"]
+        boxes = [(c.name, _world_box(c)) for c in boards]
+        for i, (na, a) in enumerate(boxes):
+            for nb, b in boxes[i + 1:]:
+                assert not _overlap(a, b), (family, na, nb)
+        fw, fh, fd = footprint(piece)
+        for c in piece.components:
+            box = _world_box(c)
+            assert box[3] <= fw + 0.01 and box[4] <= fh + 0.01 and box[5] <= fd + 0.01, (c.name, box)
+        result = validate(Snapshot(room=rooms, furniture=[piece]), rules, mats, catalog)
+        assert result["status"] == "valid", (family, result["issues"])
+        if order[0].endswith("corner") and not fam["open"]:
+            assert any(c.type == "filler" for c in piece.components)  # blind part at the corner
+    # a middle at an end, or another family's segment, is reported
+    bad = p.model_copy(update={"modules": [p.modules[1], p.modules[0], p.modules[2]]})
+    messages = [i["message"] for i in validate(Snapshot(room=rooms, furniture=[
+        build("modular", bad, uid(), catalog=catalog)]), rules, mats, catalog)["issues"]]
+    assert any("left end or a corner" in m for m in messages)
+
+
+def test_kitchen_niche_and_island(db):
+    from app.domain.schemas import FurnitureParameters, Room
+    from app.domain.templates import build, footprint
+    from app.services.catalog import catalog_lookup
+    catalog = catalog_lookup(db)
+    common = dict(height_mm=2220, depth_mm=600, shelves=0, doors=0,
+                  material_id=catalog_id("pal_cashmere"), back_material_id=catalog_id("hdf_back"),
+                  worktop_material_id=catalog_id("blat_piatra_alba"),
+                  accent_material_id=catalog_id("pal_nuc"),
+                  handle_id=catalog_id("accessory:handle_gola_black"))
+    # the kitchen of the reference picture: towers at both ends, an oak niche under the cabinets
+    modules = [{"type": "tall_pantry", "width_mm": 600}, {"type": "oven_tower", "width_mm": 600},
+               {"type": "base_doors", "width_mm": 900, "upper": "niche"},
+               {"type": "sink_base", "width_mm": 900, "upper": "niche"},
+               {"type": "hob_base", "width_mm": 900, "upper": "hood"},
+               {"type": "base_drawers", "width_mm": 600, "upper": "niche"},
+               {"type": "fridge_tall", "width_mm": 700}]
+    k = build("kitchen", FurnitureParameters(width_mm=5200, modules=modules, **common), uid(),
+              catalog=catalog)
+    niche = [c for c in k.components if "niche" in c.name]
+    assert {c.name for c in niche} >= {"k_niche_bottom_1", "k_niche_back_1", "k_niche_top_2"}
+    assert all(str(c.material_id) == catalog_id("pal_nuc") for c in niche if "back" in c.name)
+    room = Room(width_mm=6000, height_mm=2700, depth_mm=4000, measurements_status="confirmed")
+    rules, mats = construction_rules(db), materials_map(db)
+    assert validate(Snapshot(room=room, furniture=[k]), rules, mats, catalog)["status"] == "valid"
+    island = build("kitchen", FurnitureParameters(
+        width_mm=1800, island=True, overhang_mm=300,
+        modules=[{"type": "base_drawers", "width_mm": 900}, {"type": "base_doors", "width_mm": 900}],
+        **common), uid(), catalog=catalog)
+    fw, fh, fd = footprint(island)
+    assert fd == 600 + 300 + 18 and fh == 900
+    tops = [c for c in island.components if c.type == "countertop"]
+    # worktop over the stools: too deep for one 640 mm slab, so two strips joined lengthwise
+    assert sum(c.outline_mm[2][1] for c in tops) == 600 + 300 + 18
+    assert len(tops) == 2 and all(c.outline_mm[2][1] <= 620 for c in tops)
+    assert any(c.name == "island_back" for c in island.components)
+    island = island.model_copy(update={"position_mm": (2000, 0, 1500)})
+    assert validate(Snapshot(room=room, furniture=[island]), rules, mats, catalog)["status"] == "valid"
+    tall = FurnitureParameters.model_validate({
+        **island.parameters.model_dump(mode="json"),
+        "modules": [{"type": "base_drawers", "width_mm": 900},
+                    {"type": "fridge_tall", "width_mm": 900}]})
+    messages = [i["message"] for i in validate(Snapshot(room=room, furniture=[build(
+        "kitchen", tall, uid(), catalog=catalog)]), rules, mats, catalog)["issues"]]
+    assert any("island has base units only" in m for m in messages)
+
+
+def test_l_kitchen_runs_meet_at_the_corner_without_blocking_doors(db):
+    """The two runs of an L as the kitchen form sends them: the run on the next wall starts at the
+    corner with corner_base, the other run stops 650 mm short of it, in front of the corner unit's
+    blind strip (which needs no free space). The corner unit at the far end is reported."""
+    from app.domain.schemas import FurnitureParameters, Room
+    from app.domain.templates import build
+    from app.services.catalog import catalog_lookup
+    from app.services.projects import put_on_wall
+    catalog = catalog_lookup(db)
+    room = Room(width_mm=5000, height_mm=2600, depth_mm=4500, measurements_status="confirmed")
+    walls = room.walls()
+    rules, mats = construction_rules(db), materials_map(db)
+    common = dict(height_mm=2200, depth_mm=600, shelves=0, doors=0,
+                  material_id=catalog_id("pal_alb_mat"), back_material_id=catalog_id("hdf_back"),
+                  worktop_material_id=catalog_id("blat_piatra_alba"),
+                  front_material_id=catalog_id("pal_cashmere"),
+                  accent_material_id=catalog_id("pal_nuc"))
+    main = [{"type": "fridge_tall", "width_mm": 650, "upper": "none"},
+            {"type": "oven_tower", "width_mm": 600, "upper": "none"},
+            {"type": "sink_base", "width_mm": 800, "upper": "niche"},
+            {"type": "dishwasher", "width_mm": 600, "upper": "niche"},
+            {"type": "hob_base", "width_mm": 650, "upper": "hood"}]
+    rest = [{"type": "base_drawers", "width_mm": 700, "upper": "niche"},
+            {"type": "base_doors", "width_mm": 700, "upper": "niche"}]
+    corner = {"type": "corner_base", "width_mm": 1000, "upper": "niche"}
+
+    def kitchen(modules, wall, offset):
+        p = FurnitureParameters.model_validate({**common, "width_mm": sum(m["width_mm"] for m in modules),
+                                                "modules": modules})
+        f = build("kitchen", p, uid(), catalog=catalog)
+        put_on_wall(f, walls[wall], offset)
+        return f
+
+    def check(second_wall, corner_first):
+        a = walls[0]
+        after = second_wall == 1                    # the corner is the end of wall 0
+        b = walls[second_wall]
+        runs = [corner, *rest] if corner_first else [*rest, corner]
+        pieces = [kitchen(main, 0, a.length - 650 - 3300 if after else 650),
+                  kitchen(runs, second_wall, 0 if after else b.length - 2400)]
+        return validate(Snapshot(room=room, furniture=pieces), rules, mats, catalog)
+
+    # which end of the second run is at the corner follows the wall's direction (as in the form)
+    for second_wall in (1, 3):
+        b = walls[second_wall]
+        forward = b.normal[1] * b.dir[0] - b.normal[0] * b.dir[1] > 0
+        right = forward == (second_wall == 1)
+        result = check(second_wall, right)
+        assert result["status"] == "valid", (second_wall, result["issues"])
+        wrong = check(second_wall, not right)
+        assert any(i["code"] == "DOOR_CLEARANCE" for i in wrong["issues"]), second_wall
+
+
+def test_pieces_on_two_walls_slide_out_of_the_shared_corner(db, actor):
+    """Two walls picked on the plan, both pieces asked for at the corner they share: the second
+    slides along its wall to the nearest free spot instead of overlapping the first."""
+    from math import cos, sin
+    from app.domain.schemas import Room
+    room = Room(width_mm=3000, height_mm=2600, depth_mm=2500, measurements_status="confirmed")
+    project = create_project(db, actor, "Corner", Snapshot(room=room))
+    walls = room.walls()
+    params = parameters().model_dump(mode="json")
+    first = propose_add(db, actor, project.id, project.current_version_id, params, None, uid(),
+                        wall_index=0, offset_mm=walls[0].length - 900)        # ends in the corner
+    assert first.status == "valid"
+    second = propose_add(db, actor, project.id, project.current_version_id, params, None, uid(),
+                         wall_index=1, offset_mm=0, add_to_candidate_id=first.id)
+    assert second.status == "valid"
+    # its occupied stretch of wall 1 now starts past the first wardrobe's depth
+    moved = Snapshot.model_validate(second.proposed_snapshot).furniture[1]
+    w = walls[1]
+    along = (moved.position_mm[0] - w.a[0]) * w.dir[0] + (moved.position_mm[2] - w.a[1]) * w.dir[1]
+    forward = cos(moved.rotation_rad[1]) * w.dir[0] - sin(moved.rotation_rad[1]) * w.dir[1] > 0
+    start = along if forward else along - 900
+    assert start >= 550, start
+
+
+def test_island_without_a_position_faces_the_kitchen_across_an_aisle(db, actor):
+    """The agent gives only the island's size: it lands centred in front of the kitchen run, its
+    fronts towards the run over a 1000-1200 mm aisle, the stools' overhang on the far side."""
+    from math import cos, pi, sin
+    from app.domain.schemas import Room
+    from app.domain.templates import footprint
+    room = Room(width_mm=5000, height_mm=2600, depth_mm=4500, measurements_status="confirmed")
+    project = create_project(db, actor, "Island", Snapshot(room=room))
+    common = dict(height_mm=2200, depth_mm=600, shelves=0, doors=0, drawers=0,
+                  material_id=catalog_id("pal_alb_mat"), back_material_id=catalog_id("hdf_back"),
+                  worktop_material_id=catalog_id("blat_piatra_alba"))
+    run = [{"type": "fridge_tall", "width_mm": 650, "upper": "none"},
+           {"type": "sink_base", "width_mm": 800}, {"type": "dishwasher", "width_mm": 600},
+           {"type": "base_drawers", "width_mm": 650}, {"type": "hob_base", "width_mm": 600, "upper": "hood"}]
+    for wall in (0, 1):                                  # the run on two different walls
+        kitchen = propose_add(db, actor, project.id, project.current_version_id,
+                              {**common, "width_mm": 3300, "modules": run}, None, uid(), "kitchen",
+                              wall_index=wall, offset_mm=500)
+        assert kitchen.status == "valid"
+        island = propose_add(db, actor, project.id, project.current_version_id,
+                             {**common, "width_mm": 1800, "island": True, "overhang_mm": 300,
+                              "modules": [{"type": "base_drawers", "width_mm": 900, "upper": "none"},
+                                          {"type": "base_doors", "width_mm": 900, "upper": "none"}]},
+                             None, uid(), "kitchen", add_to_candidate_id=kitchen.id)
+        assert island.status == "valid"
+        k, i = Snapshot.model_validate(island.proposed_snapshot).furniture
+        kw, _, kd = footprint(k)
+        iw, _, idp = footprint(i)
+        r = k.rotation_rad[1]
+        lx, lz = (cos(r), -sin(r)), (sin(r), cos(r))
+        def centre(f, w, d):                              # footprint centre in the plan
+            c, s_ = cos(f.rotation_rad[1]), sin(f.rotation_rad[1])
+            return (f.position_mm[0] + w / 2 * c + d / 2 * s_, f.position_mm[2] - w / 2 * s_ + d / 2 * c)
+        kc, ic = centre(k, kw, kd), centre(i, iw, idp)
+        delta = (ic[0] - kc[0], ic[1] - kc[1])
+        assert abs(delta[0] * lx[0] + delta[1] * lx[1]) < 1               # centred on the run
+        aisle = delta[0] * lz[0] + delta[1] * lz[1] - kd / 2 - idp / 2
+        assert 900 <= aisle <= 1200
+        assert abs(abs(i.rotation_rad[1] - r) - pi) < 1e-3                 # fronts face the run
+
+
+def _worktops(f):
+    """Each worktop slab of a kitchen piece as an (x0, z0, x1, z1) box in the room plan."""
+    from app.domain.geometry import to_world
+    out = []
+    for c in f.components:
+        if c.type != "countertop":
+            continue
+        x, _, z = c.position_mm
+        w, d = c.outline_mm[2]
+        pts = [to_world(p, f.position_mm, f.rotation_rad[1]) for p in ((x, z), (x + w, z), (x + w, z + d), (x, z + d))]
+        xs, zs = [p[0] for p in pts], [p[1] for p in pts]
+        out.append((min(xs), min(zs), max(xs), max(zs)))
+    return out
+
+
+def _gap(a, b):
+    """Distance between two boxes (0 = touching), negative when they overlap."""
+    dx = max(a[0] - b[2], b[0] - a[2])
+    dz = max(a[1] - b[3], b[1] - a[3])
+    return max(dx, dz)
+
+
+@pytest.mark.parametrize("walls", [[0, 1], [1, 0], [0, 3], [3, 0, 1], [0, 1, 2]])
+def test_kitchen_layout_runs_meet_in_the_corners_with_one_worktop(db, actor, walls):
+    """Straight walls picked as an L or a U: one candidate, a corner unit in each corner, the
+    other run stopping in front of it, and the worktops touching there (no gap, no overlap)."""
+    from app.domain.schemas import Room
+    from app.services.projects import propose_kitchen
+    room = Room(width_mm=4200, height_mm=2600, depth_mm=3600, measurements_status="confirmed")
+    project = create_project(db, actor, "Layout", Snapshot(room=room))
+    # an island fits next to an L here; between the arms of a U (3 m apart) it would block doors
+    island = len(walls) == 2
+    layout = {"walls": walls, "upper": "niche", "island_width_mm": 1800 if island else None,
+              "material_id": catalog_id("pal_alb_mat"), "back_material_id": catalog_id("hdf_back"),
+              "worktop_material_id": catalog_id("blat_piatra_alba"),
+              "front_material_id": catalog_id("pal_cashmere"), "accent_material_id": catalog_id("pal_nuc"),
+              "handle_id": catalog_id("accessory:handle_gola_black")}
+    record = propose_kitchen(db, actor, project.id, project.current_version_id, layout, uid())
+    snap = Snapshot.model_validate(record.proposed_snapshot)
+    assert record.status == "valid", [
+        i["message"] for i in db.scalar(select(ValidationResult).where(
+            ValidationResult.candidate_id == record.id)).issues]
+    runs = [f for f in snap.furniture if not f.parameters.island]
+    assert len(runs) == len(walls) and sum(f.parameters.island for f in snap.furniture) == island
+    # one corner unit per corner, always at an end of its run
+    corners = [m for f in runs for m in f.parameters.modules if m.type == "corner_base"]
+    assert len(corners) == len(walls) - 1
+    for f in runs:
+        types = [m.type for m in f.parameters.modules]
+        assert all(i in (0, len(types) - 1) for i, t in enumerate(types) if t == "corner_base")
+    # every pair of neighbouring runs: the worktops touch (gap 0) and do not overlap
+    for a, b in zip(runs, runs[1:]):
+        gap = min(_gap(x, y) for x in _worktops(a) for y in _worktops(b))
+        assert abs(gap) < 1, (walls, gap)
+    # all appliances on one run, the fridge at its open end
+    with_fridge = [f for f in runs if any(m.type == "fridge_tall" for m in f.parameters.modules)]
+    assert len(with_fridge) == 1
+    types = [m.type for m in with_fridge[0].parameters.modules]
+    assert types.index("fridge_tall") in (0, len(types) - 1)
+
+
+def test_kitchen_layout_stops_before_a_door_and_explains_what_does_not_fit(db, actor):
+    from app.domain.kitchen_layout import plan_kitchen
+    from app.domain.schemas import Room
+    room = Room(width_mm=4200, height_mm=2600, depth_mm=3600, measurements_status="confirmed",
+                openings=[{"id": "door", "type": "door", "wall_index": 1, "offset_mm": 2200,
+                           "width_mm": 900, "height_mm": 2100}])
+    apps = {"fridge", "oven", "hob", "sink", "dishwasher", "hood"}
+    runs = plan_kitchen(room.walls(), [0, 1], [], apps, openings=room.openings)
+    on_door_wall = next(r for r in runs if r.wall_index == 1)
+    end = on_door_wall.offset_mm + on_door_wall.width_mm + sum(on_door_wall.worktop_ends_mm)
+    assert end <= 2200 - 100 + 1                      # stops 100 mm before the door
+    with pytest.raises(ValueError, match="do not meet in a corner"):
+        plan_kitchen(room.walls(), [0, 2], [], apps)
+    with pytest.raises(ValueError, match="do not fit"):
+        plan_kitchen(room.walls(), [0], [1500], apps)

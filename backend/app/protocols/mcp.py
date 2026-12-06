@@ -17,18 +17,54 @@ from app.services.documents import generate_package, order_context
 from app.database.models import AgentEvent, AgentRun, DesignCandidate, ValidationResult
 from app.services.projects import (
     candidate, construction_rules, exact_version, materials_map, propose_add, propose_edit,
+    propose_kitchen,
     propose_move as propose_move_candidate,
 )
 from uuid import UUID
 
+from typing import Literal
+
 from pydantic import Field
 
 from app.domain.schemas import (
-    Contract, FurnitureParameters, FurnitureType, Requirements, Snapshot, TechnicalAssessment,
+    Contract, FurnitureParameters, FurnitureType, Requirements, RoundedEnd, Snapshot,
+    TechnicalAssessment,
 )
 from app.domain.templates import footprint, template_specs
 from app.services.catalog import catalog_parts_data
 from app.core.security import actor_from_db, project_access
+
+class KitchenLayout(Contract):
+    """A whole kitchen: the walls it runs along and the choices; the units are planned for you."""
+    walls: list[int] = Field(min_length=1, max_length=3, description=(
+        "wall_index of each wall, in order around the room: one wall = straight, two adjacent "
+        "walls = L, three = U (the middle one in the middle)"))
+    lengths_mm: list[float | None] = Field(default=[], max_length=3, description=(
+        "optional length of each run, same order as walls; omitted = as long as fits (the "
+        "appliance run up to 4.2 m, the others up to 2.4 m, a U's middle from corner to corner)"))
+    appliances: list[Literal["fridge", "oven", "hob", "sink", "dishwasher", "hood"]] = Field(
+        default=["fridge", "oven", "hob", "sink", "dishwasher", "hood"])
+    tall_oven: bool = Field(default=True, description="oven at eye level in a column with the microwave")
+    upper: Literal["cabinet", "niche", "shelves"] = Field(
+        default="cabinet", description="above the base units: wall cabinets, an open wooden niche "
+                                       "with shorter cabinets above, or open shelves")
+    height_mm: float = Field(default=2200, ge=2000, le=2600)
+    material_id: UUID = Field(description="body board")
+    back_material_id: UUID
+    worktop_material_id: UUID = Field(description="a countertop material")
+    front_material_id: UUID | None = None
+    upper_front_material_id: UUID | None = None
+    accent_material_id: UUID | None = Field(default=None, description="niche / open shelves")
+    handle_id: UUID | None = None
+    door_style: Literal["panel", "glass", "mirror"] = "panel"
+    door_accessory_id: UUID | None = Field(default=None, description="glass_door or mirror accessory")
+    rounded_end: RoundedEnd | None = Field(default=None, description=(
+        "rounded worktop corner at a free end of a run (not at a corner)"))
+    island_width_mm: float | None = Field(default=None, ge=1200, le=3000, description=(
+        "add an island of this width (base units, worktop with a 300 mm overhang for stools), "
+        "placed by the system in front of the appliance run"))
+    replace_kitchen: bool = Field(default=True, description="replace the kitchen pieces already there")
+
 
 class ComponentChanges(Contract):
     """Exactly one change: a catalog material for the selected components, or new parent parameters."""
@@ -43,7 +79,7 @@ mcp = FastMCP("Furniture domain tools", stateless_http=True, json_response=True,
 
 TOOL_RIGHTS = {
     "design": {"get_project_state", "get_catalog", "get_construction_rules",
-               "propose_furniture", "propose_component_changes", "propose_move", "validate_candidate",
+               "propose_furniture", "propose_kitchen_layout", "propose_component_changes", "propose_move", "validate_candidate",
                "propose_requirements", "search_similar_projects"},
     "pricing": {"get_project_state", "get_catalog", "get_construction_rules", "get_pricing_context"},
     "documentation_execution": {"get_approved_project", "generate_document_package"},
@@ -92,8 +128,10 @@ def get_project_state(execution_token: str) -> dict:
         snapshot = Snapshot.model_validate(version.snapshot)
         if snapshot.room:
             state["room_walls"] = room_walls(snapshot)
-        for f in state.get("furniture", []):
+        for f, piece in zip(state.get("furniture", []), snapshot.furniture):
             f["rotation_deg"] = round(degrees(f["rotation_rad"][1]), 1)
+            # width x height x depth it really takes (an island includes its overhang)
+            f["footprint_mm"] = [round(v) for v in footprint(piece)]
         return state
 
 
@@ -137,16 +175,31 @@ def propose_furniture(execution_token: str, parameters: FurnitureParameters,
     """Create and validate one new piece of furniture as a candidate; does not commit the design.
     Several pieces in one proposal: pass the previous valid candidate_id as add_to_candidate_id;
     the result contains every piece so far, return the last candidate_id.
-    furniture_type: wardrobe, bed, nightstand, dresser, desk, bookcase, tv_unit or kitchen (kitchen:
-    parameters.modules left to right, worktop_material_id; see templates -> kitchen note) (limits and
-    allowed shelves/doors/drawers per type: get_construction_rules -> templates).
+    furniture_type: wardrobe, bed, nightstand, dresser, desk, bookcase, tv_unit, kitchen (kitchen:
+    parameters.modules left to right from the catalog's kitchen_module types, worktop_material_id,
+    upper cabinet|niche|shelves|hood, island + overhang_mm; see templates -> kitchen note),
+    modular (parameters.family + segments in parameters.modules: left end, middles, right end or
+    a corner, from the catalog's modular_family / modular_segment rows) or custom
+    (limits and allowed shelves/doors/drawers per type: get_construction_rules -> templates).
+    custom: parameters.parts is the whole piece as boxes {name, role, size_mm [x, y, z],
+    position_mm [x, y, z] of the left-bottom-back corner, material_id (a board: thinnest side =
+    material thickness, fits one sheet in stock) or catalog_ref (a bought part, e.g. a leg from
+    component_types)}; x = width, y = up, z = back to front; parts touch, never overlap, and stand
+    on the floor. Any other type: parameters.extra_parts (same boxes, in the template's frame) are
+    added to it and lift_mm raises the template body first, e.g. onto legs (up to 400) or
+    up the wall for a hung piece (a floating TV unit at 300, an open niche at 1400).
     Dimensions are in mm; material_id and back_material_id are material UUIDs from get_catalog.
     Optional finish from get_catalog accessories: handle_id (category handle) puts a handle on
     every door and drawer; door_style 'glass' or 'mirror' with door_accessory_id (category
     glass_door or mirror); rounded_end {side: left|right, radius_mm 50-300} rounds the front
     corner of the top at the open end (nightstand, dresser, desk, bookcase, tv_unit).
+    Two-tone: front_material_id (doors, drawer fronts), upper_front_material_id (kitchen wall
+    cabinets), accent_material_id (open niches and shelves, e.g. oak).
+    Compartments (bookcase, tv_unit, wardrobe): columns (vertical dividers), column_shelves
+    (shelves per column, left to right) and column_widths_mm (relative widths) in parameters.
     Placement: give wall_index (from get_project_state -> room_walls) and optionally offset_mm
-    along that wall to stand it with its back on that wall, turned to face the room. Omit
+    along that wall to stand it with its back on that wall, turned to face the room (if another
+    piece is in the way there, it slides along that wall to the nearest free spot). Omit
     position_mm and wall_index to place it automatically in the first free spot on a wall."""
     # Typed parameters give the model the exact schema; services keep receiving plain JSON.
     parameters = parameters.model_dump(mode="json")
@@ -166,8 +219,38 @@ def propose_furniture(execution_token: str, parameters: FurnitureParameters,
 
 
 @mcp.tool()
+def propose_kitchen_layout(execution_token: str, layout: KitchenLayout,
+                           add_to_candidate_id: str | None = None) -> dict:
+    """Plan and propose a whole kitchen in one candidate: straight, L (two adjacent walls) or U
+    (three walls), optionally with an island. The system lays out every unit: the corner units
+    fill the corners and the worktops meet there, the appliances go on the longest run with the
+    fridge at its open end, doors in the room are kept free. Use this for any new kitchen or to
+    redo one (the existing kitchen pieces are replaced); use propose_furniture only to change a
+    single run's units by hand."""
+    data = layout.model_dump(mode="json")
+    with tool_context(execution_token, "propose_kitchen_layout") as (db, actor, grant):
+        record = propose_kitchen(db, actor, grant["project_id"], grant["version_id"], data,
+                                 operation_key(grant, "kitchen", {**data, "on": add_to_candidate_id}),
+                                 add_to_candidate_id)
+        snapshot = record.proposed_snapshot
+        # what was built, so the answer can describe it (runs in wall order, then the island)
+        result = {"candidate_id": record.id, "status": record.status,
+                  "pieces": [{"island": bool(f["parameters"].get("island")),
+                              "length_mm": f["parameters"]["width_mm"],
+                              "units": [m["type"] for m in f["parameters"]["modules"]]}
+                             for f in snapshot["furniture"] if f["type"] == "kitchen"]}
+        if record.status != "valid":
+            validation = db.scalar(select(ValidationResult).where(
+                ValidationResult.candidate_id == record.id))
+            result["issues"] = [i["message"] for i in validation.issues if i["severity"] == "error"]
+        return result
+
+
+@mcp.tool()
 def propose_component_changes(execution_token: str, changes: ComponentChanges) -> dict:
-    """Change only explicitly selected components, or regenerate their parent parameters."""
+    """Change only explicitly selected components, or regenerate their parent parameters.
+    furniture_parameters is the whole new parameter set of the piece (copy the current one and
+    change what was asked, e.g. columns and column_shelves for vertical dividers)."""
     changes = changes.model_dump(mode="json", exclude_none=True)
     with tool_context(execution_token, "propose_component_changes") as (db, actor, grant):
         record = propose_edit(db, actor, grant["project_id"], grant["version_id"],

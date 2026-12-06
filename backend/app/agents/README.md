@@ -4,7 +4,7 @@ Fiecare agent este un **server A2A separat**, construit cu **LangChain**. LangGr
 
 | Agent | Proces | Tools MCP |
 |---|---|---|
-| `design` | `python -m app.agents.server design` (:8101) | stare proiect cu `room_walls`, catalog (materiale, `component_types`, accesorii cu prețuri), reguli și șabloane (inclusiv `kitchen`), `propose_furniture` (cu `wall_index`/`offset_mm`, `modules`, mâner, uși de sticlă/oglindă, `rounded_end`), `propose_component_changes`, `propose_move` (cu `rotation_deg`, `wall_index`), `propose_requirements`, validare |
+| `design` | `python -m app.agents.server design` (:8101) | stare proiect cu `room_walls`, catalog (materiale, `component_types`, accesorii cu prețuri), reguli și șabloane (inclusiv `kitchen`), `propose_furniture` (cu `wall_index`/`offset_mm`, `modules`, mâner, uși de sticlă/oglindă, `rounded_end`, `custom` din `parts`, `extra_parts` și `lift_mm` pe orice șablon), `propose_component_changes`, `propose_move` (cu `rotation_deg`, `wall_index`), `propose_requirements`, validare |
 | `pricing` | `python -m app.agents.server pricing` (:8102) | stare proiect, catalog, reguli, context de preț |
 | `documentation_execution` | `python -m app.agents.server documentation_execution` (:8103) | proiect aprobat, `generate_document_package` |
 

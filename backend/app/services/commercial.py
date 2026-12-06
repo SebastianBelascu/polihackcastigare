@@ -1,7 +1,7 @@
 """Version-bound BOM, nesting, assessment and quotation services with frozen rate inputs."""
 
 import logging
-from collections import Counter
+
 from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal
@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.database.session import now, uid
 from app.domain.engines import (
     calculate_price, derive_bom, derive_parts, money, nest, price_parts, rounded_corner_count,
-    validate,
+    sheets_over_stock, validate,
 )
 from app.database.models import (
     BOM, BOMItem, MaterialOption, NestingJob, NestingPlacement, NestingSheet, Order,
@@ -77,10 +77,8 @@ def plan_nesting(items: list[dict], offers: dict, materials: dict) -> dict:
     for item in items:
         item["id"] = uid()
     packed = nest(items, materials)
-    for material_id, required_sheets in Counter(s["material_id"] for s in packed["sheets"]).items():
-        available = (offers.get(material_id) or {}).get("stock_quantity")
-        if available is not None and required_sheets > available:
-            raise ValueError("Insufficient declared supplier stock for this nesting")
+    if sheets_over_stock(packed, {k: (v or {}).get("stock_quantity") for k, v in offers.items()}):
+        raise ValueError("Insufficient declared supplier stock for this nesting")
     return packed
 
 
@@ -124,8 +122,10 @@ def finish_estimate(db, actor, prepared: dict, assessment: CommercialAssessment)
     assessment_record = PricingAssessment(
         id=uid(), version_id=version.id, material_option_id=option.id,
         nesting_job_id=prepared["nesting_job_id"], result=assessment.model_dump(),
-        requires_review=assessment.requires_review or assessment.confidence == "low"
-        or assessment.risk_level == "high",
+        # Review blocks the quote, so only the agent's measured doubt counts: low confidence or
+        # high risk. Its bare requires_review flag (kept in result) flipped at random on the
+        # same design and blocked the offer for standard kitchens.
+        requires_review=assessment.confidence == "low" or assessment.risk_level == "high",
     )
     db.add(assessment_record)
     db.flush()
@@ -360,7 +360,8 @@ def accept_quote(db, actor, quote_id: str, key: str, client: dict | None = None)
     # One order per project: another accepted quote of the same project blocks this one.
     other = db.scalar(select(Order.id).join(Quote, Quote.id == Order.quote_id)
                       .join(ProjectVersion, ProjectVersion.id == Quote.version_id)
-                      .where(ProjectVersion.project_id == project.id).limit(1))
+                      .where(ProjectVersion.project_id == project.id,
+                             Order.status != "rejected").limit(1))
     if other or project.status == "ordered":
         raise HTTPException(409, "Project already has an order")
     if (quote.status != "sent" or quote.valid_until.replace(tzinfo=now().tzinfo) <= now()

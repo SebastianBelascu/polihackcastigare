@@ -22,7 +22,7 @@ Platforma folosește un design parametric versionat comun. Agentul Design interp
 | Defalcare internă preț | Nu | Nu în răspunsul public | Context autorizat | Nu în răspunsul public | Comercial/admin |
 | Acceptare ofertă | Explicit, cu date de facturare (PF sau firmă cu CUI validat) | Nu | Nu | Nu | Nu în numele clientului prin endpointul actual |
 | Ofertă și confirmare de comandă (PDF) | Descarcă documentele proprii | Nu | Nu | Nu | Descarcă din atelier |
-| Export comenzi pentru contabilitate (CSV) | Nu | Nu | Nu | Nu | Comercial/tehnic pe proiectele lor, admin pe toate |
+| Export comenzi pentru contabilitate (Excel) | Nu | Nu | Nu | Nu | Comercial/tehnic pe proiectele lor, admin pe toate |
 | Generare documente | Solicită pentru comanda proprie | Nu | Nu | Prin MCP | Solicită workflow |
 | Descărcare documente tehnice | Nu implicit | Nu | Nu | Referințe interne | Tehnic/designer/admin |
 | Rezolvare blocaj de fabricație | Nu | Nu | Nu | Nu | Tehnic/admin, cu notă despre ce a verificat |
@@ -45,7 +45,7 @@ Pentru cerința de două protocoale, demonstrația se bazează pe A2A și AG-UI.
 
 ## Acțiune reală demonstrabilă
 
-Descriere → apel Design A2A → tool MCP pentru candidat geometric → validare → interrupt → confirmare explicită → versiune salvată. Apoi: BOM/nesting → evaluare Pricing A2A → preț determinist → ofertă acceptată → agent tehnic A2A → CSV/DXF/PDF reale.
+Descriere → apel Design A2A → tool MCP pentru candidat geometric → validare → interrupt → confirmare explicită → versiune salvată. Apoi: BOM/nesting → evaluare Pricing A2A → preț determinist → ofertă acceptată → agent tehnic A2A → Excel/DXF/PDF reale.
 
 Documentele actualului șablon sunt preliminare când lipsesc specificații de feronerie și toleranțe. Statusul preliminar și blocajele sunt date reale ale workflow-ului; nu este simulată o lansare pe utilaje. Agentul nu poate șterge un blocaj; doar tehnicianul îl marchează rezolvat (`POST /documentation/{id}/blockers/resolve`), iar nota, autorul și ora rămân în manifestul pachetului.
 
@@ -98,13 +98,34 @@ Opțiunile pe corp sunt:
 - `door_style` (`glass`/`mirror`) cu `door_accessory_id`;
 - `rounded_end {side, radius_mm 50–300}` pentru colțul din față al blatului sau topului la capătul deschis.
 
-Lista de debitare are coloana „Raza colt (mm)”. DXF-ul desenează colțul ca arc (bulge). BOM-ul CSV și raportul de producție listează accesoriile.
+Lista de debitare are coloana „Rază colț (mm)”. DXF-ul desenează colțul ca arc (bulge). Lista de materiale (Excel) și raportul de producție listează accesoriile.
+
+## Mobilier la comandă din piese
+
+Pentru ce nu are șablon (masă, bancă, raft deschis sau în scară, birou pe picioare, cadru de pat), agentul trimite `furniture_type: "custom"` cu `parameters.parts`: până la 120 de cutii în coordonatele corpului (x = lățime, y = în sus, z = din spate spre față; `position_mm` = colțul stânga-jos-spate).
+
+Fiecare piesă e una din două:
+- o placă cu `material_id`, a cărei latură cea mai subțire e grosimea materialului;
+- o piesă cumpărată cu `catalog_ref`, de exemplu un picior din `component_types`.
+
+Backendul le transformă în componente obișnuite, cu aceleași rotiri ca plăcile șabloanelor. 3D-ul, prețul, debitarea, nesting-ul, DXF-ul și verificarea în cameră merg neschimbate. Dimensiunile corpului se calculează din piese.
+
+Orice șablon poate primi `extra_parts` (aceleași cutii) și `lift_mm` (0–400), care îl ridică, de exemplu pe picioare.
+
+Verificările pieselor libere:
+- `PART_TOO_LARGE`: placa nu încape pe o coală a materialului ei (cu fibra respectată);
+- `OUT_OF_STOCK`: materialul nu are stoc;
+- `STOCK_SHORT`: tot proiectul are nevoie de mai multe coli decât sunt în stoc, după nesting;
+- `PARTS_OVERLAP`: două piese intră una în alta;
+- `FLOATING_PART`: o piesă nu e legată de podea prin piese care se ating (graful de contacte ține locul îmbinărilor).
+
+Ușile și sertarele custom sunt plăci fixe, fără balamale sau glisiere.
 
 ## Documente comerciale
 
 - **Ofertă de preț (PDF)**: identitatea firmei (Legea 31/1990 art. 74), produsele, totalul, avansul și informațiile precontractuale (OUG 34/2014): fără drept de retragere pentru mobilă la comandă (art. 16 lit. c), garanția legală de 2 ani (OUG 140/2021), ANPC SAL și informarea GDPR.
 - **Confirmare de comandă (PDF)**, generată la acceptare: datele clientului (pentru firme cu CUI și Nr. Reg. Com.), datele de plată ale avansului și ora acceptării online.
-- **Lista de debitare și lista de materiale (CSV)**: separator `;`, virgulă zecimală, UTF-8 cu BOM, ca să se deschidă corect în Excel. BOM-ul include CUI-ul beneficiarului și al furnizorului.
-- **Export comenzi (`GET /accounting/orders.csv`)**: PF/PJ, CUI, adresă, valoare fără TVA, TVA, total, avans solicitat și încasat.
+- **Lista de debitare și lista de materiale (Excel, .xlsx)**: titlu, comanda și clientul în antet, capul de tabel înghețat și cu filtre, rânduri alternate, numere și date reale (se sortează și se adună), rând de total cu SUBTOTAL (urmează filtrele), note și „generat la” în subsol, tipărire A4 landscape pe o pagină lățime cu numere de pagină. Lista de debitare are și foaia „Pe materiale” (repere, bucăți, mp, plăci din plan, grad de utilizare). BOM-ul include CUI-ul beneficiarului și al furnizorului.
+- **Export comenzi (`GET /accounting/orders.xlsx`)**: PF/PJ, CUI, adresă, valoare fără TVA, TVA, total, avans solicitat și încasat (marcat cât timp nu e încasat integral), cu totaluri.
 
 Datele firmei se configurează prin variabilele `COMPANY_*` (vezi `.env.example`). Cât timp `COMPANY_CUI` e gol, documentele sunt marcate „date de identificare demonstrative”. Niciun document nu este factură fiscală; factura (RO e-Factura) se emite din programul de facturare.

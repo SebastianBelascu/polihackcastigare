@@ -21,6 +21,7 @@ from app.api.administration import router as administration_router
 from app.api.operations import router as operations_router
 from app.api.logistics import router as logistics_router
 from app.api.alternatives import router as alternatives_router
+from app.api.backoffice import router as backoffice_router
 
 
 @asynccontextmanager
@@ -62,6 +63,7 @@ def create_app() -> FastAPI:
     app.include_router(operations_router)
     app.include_router(logistics_router)
     app.include_router(alternatives_router)
+    app.include_router(backoffice_router)
     app.mount("/mcp", mcp.streamable_http_app())
     return app
 

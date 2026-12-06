@@ -1,22 +1,24 @@
 """Customer and workshop documents built from the exact accepted data.
 
-Offer (ofertă de preț), order confirmation (confirmare de comandă), production report and the CSV
-exports. CSVs follow Romanian spreadsheet conventions (semicolon, decimal comma, DD.MM.YYYY, UTF-8
-with BOM) so they open correctly in a Romanian Excel and import into cutting/accounting tools.
+Offer (ofertă de preț), order confirmation (confirmare de comandă), production report and the Excel
+tables (cut list, bill of materials, accounting export): numbers and dates are real Excel values,
+so they sort, filter and sum, under a heading that says what the table is (see services/xlsx.py).
 """
 
-import csv
 from datetime import datetime
 from decimal import Decimal
-from io import StringIO
 
 from reportlab.lib.units import mm
 from reportlab.platypus import Spacer
 
 from app.core.company import Company, company
+from app.domain.hardware import edges_for, hardware_lines
 from app.domain.templates import TEMPLATES
 from app.services import pdf
 from app.services.pdf import lei, p, ro_date
+from app.services.xlsx import (
+    DAY, DEC, INT, MM, MONEY, PCT, Col, Mark, add_sheet, new_workbook, to_bytes,
+)
 
 MATERIAL_RO = {"pal_white": "PAL alb", "pal_oak": "PAL stejar natur",
                "pal_dark_oak": "PAL stejar închis", "hdf_back": "HDF spate"}
@@ -28,7 +30,8 @@ PART_RO = {"left": "Lateral stânga", "right": "Lateral dreapta", "bottom": "Baz
            "modesty": "Panou frontal"}
 
 DOOR_STYLE_RO = {"glass": "uși de sticlă", "mirror": "uși cu oglindă"}
-UNIT_RO = {"piece": "buc", "m2": "mp"}
+UNIT_RO = {"piece": "buc", "m2": "mp", "m": "m", "pair": "pereche", "set": "set"}
+PART_CATEGORY = {"glass": "Accesorii", "mirror": "Accesorii", "hardware": "Feronerie"}
 
 
 def material_name(materials: dict, material_id: str) -> str:
@@ -70,7 +73,13 @@ def furniture_lines(snapshot: dict, materials: dict) -> list[dict]:
                                ("shelves", "poliță", "polițe")):
             if template[key][1]:
                 n = prm.get(key, 0)
+                if key == "shelves" and f.get("components"):
+                    # with columns the shelves are cut per column: count the boards themselves
+                    n = sum(1 for c in f["components"] if c.get("type") == "shelf")
                 cfg.append(f"{n} {one if n == 1 else many}")
+        dividers = sum(1 for c in f.get("components", []) if c.get("type") == "divider")
+        if dividers:
+            cfg.append(f"{dividers + 1} compartimente")
         if prm.get("door_style", "panel") != "panel" and prm.get("doors"):
             cfg.append(DOOR_STYLE_RO.get(prm["door_style"], prm["door_style"]))
         if prm.get("handle_id"):
@@ -271,20 +280,16 @@ def production_report_pdf(order, version, items: list, materials: dict, client: 
                        ("Status", "preliminar")], story, internal=True)
 
 
-# ---------- CSV ----------
+# ---------- Excel ----------
 
 def _num(value) -> str:
-    """Decimal comma for Romanian spreadsheets: 1234.5 -> '1234,5'."""
+    """Decimal comma for text in Romanian documents: 1234.5 -> '1234,5'."""
     text = f"{float(value):.2f}".rstrip("0").rstrip(".")
     return text.replace(".", ",")
 
 
-def _csv(header: list[str], rows: list[list]) -> bytes:
-    buffer = StringIO()
-    writer = csv.writer(buffer, delimiter=";", lineterminator="\n")
-    writer.writerow(header)
-    writer.writerows(rows)
-    return buffer.getvalue().encode("utf-8-sig")
+def _day(when):
+    return when.date() if isinstance(when, datetime) else when
 
 
 def sheet_numbers(nesting: dict | None) -> dict[str, list[str]]:
@@ -299,43 +304,118 @@ def sheet_numbers(nesting: dict | None) -> dict[str, list[str]]:
     for sheet in sheets:
         material = str(sheet["material_id"])
         seen[material] = seen.get(material, 0) + 1
-        for p in sorted(sheet.get("placements", []), key=lambda p: p.get("instance_number", 1)):
-            out.setdefault(str(p["bom_item_id"]), []).append(f"{seen[material]}/{totals[material]}")
+        for placed in sorted(sheet.get("placements", []), key=lambda x: x.get("instance_number", 1)):
+            out.setdefault(str(placed["bom_item_id"]), []).append(
+                f"{seen[material]}/{totals[material]}")
     return out
 
 
-def cut_list_csv(order, version, items: list, materials: dict, client: dict,
-                 nesting: dict | None = None) -> bytes:
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _client_name(client: dict) -> str:
+    return (client.get("company_name") if client.get("type") == "company" else client.get("name")) \
+        or "—"
+
+
+CUT_COLUMNS = [
+    Col("Nr", 5, INT, center=True), Col("Corp", 18), Col("Piesă", 24), Col("Cod piesă", 11),
+    Col("Material", 22), Col("Cod material", 14), Col("Grosime (mm)", 9, MM),
+    Col("Lungime (mm)", 10, MM), Col("Lățime (mm)", 10, MM), Col("Buc.", 7, INT, total=True),
+    Col("Fibră", 7, center=True), Col("Cant L1", 7, center=True), Col("Cant L2", 7, center=True),
+    Col("Cant l1", 7, center=True), Col("Cant l2", 7, center=True),
+    Col("Rază colț (mm)", 9, MM), Col("Suprafață (mp)", 11, DEC, total=True), Col("Placa", 12),
+]
+
+
+def cut_list_xlsx(order, version, items: list, materials: dict, client: dict,
+                  nesting: dict | None = None) -> bytes:
     """Lista de debitare: one row per panel, in the column order cutting services expect; the
-    last column names the plan sheet(s) each panel is cut from."""
+    last column names the plan sheet(s) each panel is cut from. A second sheet sums it up per
+    material, with the sheets of the cutting plan and how well they are used."""
+    seller = company()
     on_sheet = sheet_numbers(nesting)
-    by_ref = {str(c["id"]): (f.get("name", "Corp"), c["name"], c.get("edge_banding", []))
+    by_ref = {str(c["id"]): (f.get("name", "Corp"), c["name"],
+                             edges_for(c["type"], c.get("edge_banding")))
               for f in version.snapshot.get("furniture", []) for c in f["components"]}
     nr = number("CMD", order.id, order.accepted_at)
-    who = client.get("company_name") if client.get("type") == "company" else client.get("name", "")
-    rows = []
+    rows, per_material = [], {}
     for i, item in enumerate(sorted(items, key=lambda x: by_ref.get(x.component_ref, ("", ""))[:2]), 1):
         corp, key, edges = by_ref.get(item.component_ref, ("—", item.specifications.get("name", ""), []))
         g = item.geometry
         m = materials.get(str(item.material_id), {})
         radius = max((item.specifications or {}).get("corner_radii_mm") or [0])
-        rows.append([i, nr, who, corp, part_name(key), item.component_ref[:8],
+        length, width, qty = float(g["height_mm"]), float(g["width_mm"]), int(item.quantity)
+        area = length * width * qty / 1e6
+        rows.append([i, corp, part_name(key), item.component_ref[:8],
                      material_name(materials, item.material_id), m.get("name", ""),
-                     _num(g["thickness_mm"]), _num(g["height_mm"]), _num(g["width_mm"]),
-                     item.quantity, "da" if m.get("grain_required") else "nu",
-                     *(["da" if k in edges else "nu" for k in range(4)]),
-                     _num(radius) if radius else "",
+                     float(g["thickness_mm"]), length, width, qty,
+                     "da" if m.get("grain_required") else "nu",
+                     # Cant L1/L2 along the length (outline edges 1, 3), l1/l2 along the width (0, 2)
+                     *("✓" if k in edges else "" for k in (1, 3, 0, 2)),
+                     Mark(float(radius)) if radius else "", round(area, 3),
                      ", ".join(on_sheet.get(str(item.id), []))])
-    return _csv(["Nr", "Comanda", "Client", "Corp", "Piesa", "Cod piesa", "Material",
-                 "Cod material", "Grosime (mm)", "Lungime (mm)", "Latime (mm)", "Bucati",
-                 "Fibra", "Cant L1", "Cant L2", "Cant l1", "Cant l2", "Raza colt (mm)",
-                 "Placa"], rows)
+        entry = per_material.setdefault(str(item.material_id), {
+            "name": material_name(materials, item.material_id), "code": m.get("name", ""),
+            "thickness": float(g["thickness_mm"]), "rows": 0, "pieces": 0, "area": 0.0})
+        entry["rows"] += 1
+        entry["pieces"] += qty
+        entry["area"] += area
+    plan: dict[str, dict] = {}
+    for sheet in (nesting or {}).get("sheets") or []:
+        p = plan.setdefault(str(sheet["material_id"]), {"sheets": 0, "area": 0.0})
+        p["sheets"] += 1
+        p["area"] += float(sheet["width_mm"]) * float(sheet["length_mm"]) / 1e6
+    pieces = sum(r[9] for r in rows)
+    total_area = sum(e["area"] for e in per_material.values())
+    total_sheets = sum(p["sheets"] for p in plan.values())
+    info = [f"Comanda {nr} · versiunea {version.version_number} a proiectului · client "
+            f"{_client_name(client)}",
+            f"{len(rows)} repere, {pieces} bucăți, {_num(total_area)} mp de plăci"
+            + (f" · {total_sheets} plăci în planul de debitare" if total_sheets else ""),
+            f"{seller.display_name} · CUI {seller.fiscal_code}"]
+    wb = new_workbook(f"Lista de debitare {nr}", seller.display_name)
+    add_sheet(wb, "Lista de debitare", "Lista de debitare", info, CUT_COLUMNS, rows, notes=[
+        "Cotele sunt în mm. Lungimea este pe direcția fibrei acolo unde materialul o cere "
+        "(coloana Fibră).",
+        "Cant L1/L2 = pe lungime, l1/l2 = pe lățime. Colțurile rotunjite se frezează după "
+        "debitare. Coloana Placa spune din ce placă a planului de debitare (DXF) se taie "
+        "fiecare bucată."], author=seller.display_name)
+    summary = []
+    for material_id, e in per_material.items():
+        p = plan.get(material_id)
+        use = e["area"] / p["area"] if p and p["area"] else None
+        summary.append([e["name"], e["code"], e["thickness"], e["rows"], e["pieces"],
+                        round(e["area"], 3), p["sheets"] if p else "",
+                        (Mark(use) if use < 0.6 else use) if use is not None else ""])
+    add_sheet(wb, "Pe materiale", "Rezumat pe materiale", info[:2], [
+        Col("Material", 26), Col("Cod material", 16), Col("Grosime (mm)", 10, MM),
+        Col("Repere", 9, INT, total=True), Col("Bucăți", 9, INT, total=True),
+        Col("Suprafață (mp)", 12, DEC, total=True), Col("Plăci în plan", 11, INT, total=True),
+        Col("Grad de utilizare", 12, PCT)], summary, notes=[
+        "Gradul de utilizare = suprafața pieselor / suprafața plăcilor din plan; sub 60% e "
+        "marcat, merită verificat planul."], author=seller.display_name)
+    return to_bytes(wb)
 
 
-def bom_csv(order, sheets: list, materials: dict, offers: dict, suppliers: dict,
-            seller: Company | None = None, parts: list | None = None) -> bytes:
+BOM_COLUMNS = [
+    Col("Nr", 5, INT, center=True), Col("Categorie", 14), Col("Cod articol", 14),
+    Col("Denumire", 34, wrap=True), Col("Grosime (mm)", 9, MM), Col("UM", 7, center=True),
+    Col("Cantitate", 10, DEC), Col("Suprafață (mp)", 11, DEC), Col("Furnizor", 20),
+    Col("CUI furnizor", 13), Col("Preț unitar fără TVA", 13, MONEY),
+    Col("Valoare fără TVA", 14, MONEY, total=True), Col("Monedă", 9, center=True),
+    Col("Baza de calcul", 24, wrap=True),
+]
+
+
+def bom_xlsx(order, sheets: list, materials: dict, offers: dict, suppliers: dict,
+             seller: Company | None = None, parts: list | None = None,
+             snapshot: dict | None = None) -> bytes:
     """Lista de materiale: sheets to buy per material, priced from the supplier offers, then the
-    bought parts (handles, glass, mirrors, legs) at the prices frozen in the estimate."""
+    bought parts (handles, glass, mirrors, legs) at the prices frozen in the estimate, then the
+    edge banding, fittings and assembly hardware derived from the accepted design (unpriced:
+    the offer covers them through the per-panel allowances)."""
     seller = seller or company()
     nr = number("CMD", order.id, order.accepted_at)
     per_material: dict[str, dict] = {}
@@ -350,52 +430,86 @@ def bom_csv(order, sheets: list, materials: dict, offers: dict, suppliers: dict,
         supplier = suppliers.get(offer.supplier_id) if offer else None
         contact = (supplier.contact if supplier else None) or {}
         unit = offer.price_minor if offer else None
-        rows.append([i, nr, seller.display_name, seller.fiscal_code,
-                     offer.article_code if offer else "", material_name(materials, material_id),
-                     _num(m.get("thickness_mm", 0)), "placă", entry["sheets"], _num(entry["area"]),
-                     supplier.name if supplier else "", contact.get("cui", ""),
-                     _num(unit / 100) if unit is not None else "",
-                     _num(unit * entry["sheets"] / 100) if unit is not None else "", "RON"])
+        rows.append([i, "Plăci (lemn)", offer.article_code if offer else "",
+                     material_name(materials, material_id), float(m.get("thickness_mm", 0)),
+                     "placă", entry["sheets"], round(entry["area"], 3),
+                     supplier.name if supplier else Mark("fără ofertă"), contact.get("cui", ""),
+                     unit / 100 if unit is not None else "",
+                     unit * entry["sheets"] / 100 if unit is not None else "", "RON",
+                     "plan de debitare (nesting)"])
     for line in parts or []:
         unit_price, total = line.get("unit_price_minor"), line.get("total_minor")
-        area = line["area_m2"] if line["unit"] == "m2" else ""
-        rows.append([len(rows) + 1, nr, seller.display_name, seller.fiscal_code,
+        rows.append([len(rows) + 1, PART_CATEGORY.get(line.get("kind"), "Accesorii"),
                      line.get("article_code") or line["catalog_ref"][:8], line["name"], "",
-                     UNIT_RO.get(line["unit"], line["unit"]), _num(line["quantity"]),
-                     _num(area) if area != "" else "", "", "",
-                     _num(unit_price / 100) if unit_price is not None else "",
-                     _num(total / 100) if total is not None else "", "RON"])
-    return _csv(["Nr", "Comanda", "Beneficiar", "CUI beneficiar", "Cod articol", "Denumire",
-                 "Grosime (mm)", "UM", "Cantitate", "Suprafata (mp)", "Furnizor", "CUI furnizor",
-                 "Pret unitar fara TVA", "Valoare fara TVA", "Moneda"], rows)
+                     UNIT_RO.get(line["unit"], line["unit"]), float(line["quantity"]),
+                     float(line["area_m2"]) if line["unit"] == "m2" else "", "", "",
+                     unit_price / 100 if unit_price is not None else "",
+                     total / 100 if total is not None else "", "RON", "preț înghețat în ofertă"])
+    for line in hardware_lines(snapshot or {}, lambda mid: material_name(materials, mid)):
+        rows.append([len(rows) + 1, line["category"], line["code"], line["name"], "",
+                     UNIT_RO.get(line["unit"], line["unit"]), float(line["quantity"]), "", "", "",
+                     "", "", "RON", line["basis"]])
+    wb = new_workbook(f"Lista de materiale {nr}", seller.display_name)
+    add_sheet(wb, "Lista de materiale", "Lista de materiale", [
+        f"Comanda {nr} · beneficiar {seller.display_name}, CUI {seller.fiscal_code}",
+        f"{len(per_material)} materiale în plăci, {sum(e['sheets'] for e in per_material.values())} "
+        f"plăci · {_count(len(parts or []), 'accesoriu cumpărat', 'accesorii cumpărate')} · "
+        "prețuri fără TVA"], BOM_COLUMNS, rows,
+        notes=["Plăcile se cumpără după planul de debitare, la cea mai bună ofertă curentă a "
+               "furnizorilor. Accesoriile cumpărate au prețul înghețat în oferta acceptată.",
+               "Cantul, balamalele, glisierele și feroneria de montaj sunt calculate din "
+               "proiect; costul lor e inclus în ofertă prin adaosul pe placă, de aceea nu au "
+               "preț aici."], author=seller.display_name)
+    return to_bytes(wb)
 
 
-ORDER_EXPORT_HEADER = [
-    "Nr comanda", "Data comanda", "Tip client", "Denumire client", "CUI/CNP", "Reg. Com.",
-    "Adresa", "Judet", "Localitate", "Tara", "Email", "Telefon", "Produse", "Valoare fara TVA",
-    "Cota TVA", "Valoare TVA", "Total cu TVA", "Moneda", "Avans solicitat", "Avans incasat",
-    "Status", "Furnizor", "CUI furnizor",
+ORDER_STATUS_RO = {"documentation_pending": "În documentare", "production_authorized":
+                   "În producție", "rejected": "Refuzată", "delivered": "Livrată",
+                   "approved": "Aprobată tehnic", "suspended": "Suspendată"}
+
+ORDER_COLUMNS = [
+    Col("Nr comandă", 20), Col("Data comenzii", 11, DAY, center=True),
+    Col("Tip client", 7, center=True), Col("Denumire client", 24), Col("CUI", 12),
+    Col("Reg. Com.", 14), Col("Adresă", 26, wrap=True), Col("Județ", 12), Col("Localitate", 14),
+    Col("Țara", 9), Col("Email", 24), Col("Telefon", 13), Col("Produse", 40, wrap=True),
+    Col("Valoare fără TVA", 13, MONEY, total=True), Col("Cota TVA", 8, PCT, center=True),
+    Col("Valoare TVA", 12, MONEY, total=True), Col("Total cu TVA", 13, MONEY, total=True),
+    Col("Monedă", 9, center=True), Col("Avans solicitat", 12, MONEY, total=True),
+    Col("Avans încasat", 12, MONEY, total=True), Col("Status", 15),
 ]
 
 
-def orders_csv(entries: list[dict], seller: Company | None = None) -> bytes:
-    """Export pentru contabilitate (SmartBill/SAGA se importă din coloanele astea)."""
+def orders_xlsx(entries: list[dict], seller: Company | None = None) -> bytes:
+    """Export pentru contabilitate (SmartBill/SAGA se importă din coloanele astea). An advance
+    not yet cashed is marked."""
     seller = seller or company()
     rows = []
     for e in entries:
         order, quote, estimate, client = e["order"], e["quote"], e["estimate"], e["client"] or {}
         company_client = client.get("type") == "company"
+        required, paid = order.deposit_required_minor / 100, e["paid_minor"] / 100
         rows.append([
-            number("CMD", order.id, order.accepted_at), ro_date(order.accepted_at),
-            "PJ" if company_client else "PF",
-            client.get("company_name") if company_client else client.get("name", ""),
+            number("CMD", order.id, order.accepted_at), _day(order.accepted_at),
+            "PJ" if company_client else "PF", _client_name(client),
             client.get("cui", "") if company_client else "",
             client.get("reg_com", "") if company_client else "",
             client.get("street", ""), client.get("county", ""), client.get("city", ""), "România",
             client.get("email", ""), client.get("phone", ""), "; ".join(e["products"]),
-            _num(quote.subtotal_minor / 100), f"{int(_vat_rate(estimate) * 100)}%",
-            _num(quote.tax_minor / 100), _num(quote.total_minor / 100), order.currency,
-            _num(order.deposit_required_minor / 100), _num(e["paid_minor"] / 100),
-            e["status"], seller.display_name, seller.fiscal_code,
+            quote.subtotal_minor / 100, float(_vat_rate(estimate)), quote.tax_minor / 100,
+            quote.total_minor / 100, order.currency, required,
+            (Mark(paid) if paid < required else Mark(paid, "ok")) if required else paid,
+            ORDER_STATUS_RO.get(e["status"], e["status"].replace("_", " ")),
         ])
-    return _csv(ORDER_EXPORT_HEADER, rows)
+    days = [r[1] for r in rows if r[1]]
+    period = (f"{min(days):%d.%m.%Y} – {max(days):%d.%m.%Y}" if days else "fără comenzi")
+    wb = new_workbook("Export comenzi pentru contabilitate", seller.display_name)
+    add_sheet(wb, "Comenzi", "Comenzi — export pentru contabilitate", [
+        f"{seller.display_name} · CUI {seller.fiscal_code}"
+        + (f" · Reg. Com. {seller.reg_com}" if seller.reg_com else ""),
+        f"Perioada {period} · {len(rows)} {'comandă' if len(rows) == 1 else 'comenzi'} · sume în RON"],
+        ORDER_COLUMNS, rows, notes=[
+        "Avansul încasat e marcat cu portocaliu cât timp e mai mic decât cel solicitat și cu "
+        "verde când e încasat integral.",
+        "PF = persoană fizică, PJ = persoană juridică (cu CUI și Reg. Com.)."],
+        author=seller.display_name)
+    return to_bytes(wb)

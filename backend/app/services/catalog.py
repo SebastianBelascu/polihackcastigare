@@ -11,7 +11,8 @@ def component_types(db: Session) -> dict[str, dict]:
     return {r.key: {"id": r.id, "key": r.key, "name": r.name, "role": r.role,
                     "width_mm": float(r.width_mm), "height_mm": float(r.height_mm),
                     "depth_mm": float(r.depth_mm), "material_id": r.material_id,
-                    "color_hex": r.color_hex, "price_minor": r.price_minor}
+                    "color_hex": r.color_hex, "price_minor": r.price_minor,
+                    "properties": r.properties or {}}
             for r in db.scalars(select(ComponentType).where(ComponentType.active.is_(True)))}
 
 

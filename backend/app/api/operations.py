@@ -47,12 +47,17 @@ def release_production(package_id: UUID, body: ReleaseInput, actor: Actor = AUTH
         Payment.currency == ctx["order"].currency))
     if paid < ctx["order"].deposit_required_minor:
         raise HTTPException(422, "Required payment has not been verified")
+    if (ctx["order"].company_review or {}).get("decision") != "accepted":
+        raise HTTPException(422, "The firm has not confirmed this order yet")
     job = ProductionJob(id=uid(), order_id=package.order_id, package_id=package.id,
                         input_snapshot={"version_id": ctx["version"].id,
                                         "snapshot": ctx["version"].snapshot,
                                         "manifest": package.manifest},
                         authorized_by=actor.id, authorized_at=now())
     db.add(job)
+    # Production takes the order's sheets out of the warehouse (same as the material issue slip).
+    from app.services.backoffice import consume_stock
+    job.input_snapshot = {**job.input_snapshot, "stock_issued": consume_stock(db, ctx["order"])}
     ctx["order"].status = "production_authorized"
     db.commit()
     return {"production_job_id": job.id, "status": job.status, "machine_started": False}

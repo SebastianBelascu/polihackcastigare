@@ -200,7 +200,7 @@ Nu se trimite un mesaj natural „aprob” ca substitut al evenimentului explici
 - `GET /assets/{id}/download` întoarce URL semnat pe 300 secunde, după verificarea drepturilor.
 - `POST /documentation/{id}/review` și `/release` verifică pachetul exact, blocajele și aprobările.
 
-Exporturile reale sunt BOM CSV, cut list CSV, DXF cu contururi și ID-uri, nesting JSON și raport PDF preliminar. Nu sunt generate programe CNC, găuri sau toleranțe inventate.
+Exporturile reale sunt BOM și cut list în Excel (.xlsx), DXF cu contururi și ID-uri, nesting JSON și raport PDF preliminar. Nu sunt generate programe CNC, găuri sau toleranțe inventate.
 
 Prețurile folosesc plăci întregi și nesting euristic. Catalogul demo folosește alocații per panou pentru accesorii/canturi/ambalare, declarate în snapshotul public prin `pricing_basis`. Nu reprezintă o cuantificare completă a feroneriei industriale. Snapshotul expune și diferența față de buget; recomandările comerciale provin din agent.
 

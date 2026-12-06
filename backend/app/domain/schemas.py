@@ -91,18 +91,51 @@ class Room(Contract):
 
 
 FurnitureType = Literal["wardrobe", "bed", "nightstand", "dresser", "desk", "bookcase", "tv_unit",
-                        "kitchen"]
+                        "kitchen", "modular", "custom"]
 
-KitchenModuleType = Literal["base_doors", "base_drawers", "sink_base", "dishwasher", "oven_base",
-                            "hob_base", "fridge_tall", "tall_pantry"]
+# Kitchen unit types are catalog data (component_types with role "kitchen_module"): base_doors,
+# base_drawers, sink_base, dishwasher, oven_base, hob_base, corner_base, fridge_tall, tall_pantry,
+# oven_tower, plus any the workshop adds on an existing recipe. Validation checks the key.
+KitchenModuleType = Annotated[str, Field(pattern=r"^[a-z0-9_]{2,40}$")]
 
 
 class KitchenModule(Contract):
     """One unit of a kitchen run, left to right. Base units carry the worktop and may have a
-    wall cabinet or the cooker hood above them; tall units (fridge, pantry) go floor to top."""
+    wall cabinet, open shelves or the cooker hood above them; tall units go floor to top."""
     type: KitchenModuleType
     width_mm: Positive
-    upper: Literal["none", "cabinet", "hood"] = "none"
+    upper: Literal["none", "cabinet", "shelves", "niche", "hood"] = "none"
+
+
+class CustomPart(Contract):
+    """One free piece, as a box in the furniture's own frame: x = width to the right, y = up,
+    z = from the back towards the front; ``position_mm`` is the box's left-bottom-back corner.
+    A board (``material_id``) is cut from that material's sheets and its thinnest side is the
+    sheet thickness; a bought part (``catalog_ref``) is a component type key or accessory id."""
+    name: str = Field(min_length=1, max_length=48, pattern=r"^[A-Za-z0-9_\-]+$")
+    role: str = Field(default="other", min_length=1, max_length=24)
+    # Plain lists (not tuples): tool schemas for the model must give array items.
+    size_mm: list[Positive] = Field(min_length=3, max_length=3)
+    position_mm: list[float] = Field(default=[0, 0, 0], min_length=3, max_length=3)
+    material_id: UUID | None = None
+    catalog_ref: str | None = Field(default=None, max_length=64)
+    # Lying boards only (thinnest side vertical): back-left, back-right, front-right, front-left.
+    corner_radii_mm: list[float] = Field(default=[], max_length=4)
+
+    @model_validator(mode="after")
+    def one_source(self):
+        if (self.material_id is None) == (self.catalog_ref is None):
+            raise ValueError(f"Part {self.name}: give exactly one of material_id or catalog_ref")
+        if any(c < 0 for c in self.position_mm):
+            raise ValueError(f"Part {self.name}: position_mm must not be negative")
+        if self.corner_radii_mm:
+            if self.material_id is None or len(self.corner_radii_mm) != 4:
+                raise ValueError(f"Part {self.name}: corner_radii_mm needs 4 values on a board")
+            if any(not 0 <= r <= 300 for r in self.corner_radii_mm):
+                raise ValueError(f"Part {self.name}: corner radii must be 0-300 mm")
+            if min(self.size_mm) != self.size_mm[1]:
+                raise ValueError(f"Part {self.name}: only lying boards (thin in y) can be rounded")
+        return self
 
 
 class FurnitureParameters(Contract):
@@ -120,14 +153,49 @@ class FurnitureParameters(Contract):
     door_style: Literal["panel", "glass", "mirror"] = "panel"
     door_accessory_id: UUID | None = None
     rounded_end: "RoundedEnd | None" = None
+    # Two-tone fronts: doors and drawer fronts in another board than the body; on a kitchen,
+    # upper_front_material_id colours the wall cabinets (and open shelves) differently again.
+    front_material_id: UUID | None = None
+    upper_front_material_id: UUID | None = None
+    # Open niches and open shelves (e.g. natural oak in a matte kitchen); body board when unset.
+    accent_material_id: UUID | None = None
+    # Kitchen island: free-standing base units, the back clad like the fronts and the worktop
+    # running ``overhang_mm`` past the back for bar stools; no tall units or wall cabinets.
+    island: bool = False
+    overhang_mm: float = Field(default=0, ge=0, le=450, allow_inf_nan=False)
+    # Modular systems (furniture_type "modular"): the catalog family whose segments
+    # parameters.modules lists left to right.
+    family: str | None = Field(default=None, pattern=r"^[a-z0-9_]{2,40}$")
+    # Compartments (bookcase, tv_unit, wardrobe): full-height vertical dividers split the body
+    # into ``columns`` (None = automatic by width) and the shelves are cut between them.
+    # ``column_shelves``: shelves in each column, left to right (empty = ``shelves`` in every
+    # column); ``column_widths_mm``: relative widths of the columns (empty = equal), scaled to fill.
+    columns: int | None = Field(default=None, ge=1, le=12)
+    column_shelves: list[Annotated[int, Field(ge=0, le=30)]] = Field(default=[], max_length=12)
+    column_widths_mm: list[Annotated[float, Field(gt=0, allow_inf_nan=False)]] = Field(
+        default=[], max_length=12)
     # Kitchen only: the units left to right and the worktop material (a 38 mm countertop).
     modules: list[KitchenModule] = Field(default=[], max_length=24)
     worktop_material_id: UUID | None = None
+    # Kitchen run that stops in front of another run's corner unit: [left, right] mm by which its
+    # worktop goes on past the end unit, so the two worktops meet; a filler closes the gap below.
+    worktop_ends_mm: list[Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]] = Field(
+        default=[], max_length=2)
+    # Custom pieces: ``parts`` is the whole piece (furniture_type "custom"); ``extra_parts`` are
+    # added to any template, whose own parts are first raised by ``lift_mm`` (e.g. for legs).
+    parts: list[CustomPart] = Field(default=[], max_length=120)
+    extra_parts: list[CustomPart] = Field(default=[], max_length=40)
+    # Raises the body: onto legs (up to 400 mm) or, for wall-hung pieces, to its height on the
+    # wall (a floating TV unit at 300 mm, an open niche at 1400 mm).
+    lift_mm: float = Field(default=0, ge=0, le=2400, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def door_part(self):
         if self.door_style != "panel" and self.door_accessory_id is None:
             raise ValueError("door_accessory_id is required for glass or mirror doors")
+        names = [p.name for p in (*self.parts, *self.extra_parts)]
+        if len(names) != len(set(names)):
+            raise ValueError("Custom part names must be unique within a piece")
         return self
 
 

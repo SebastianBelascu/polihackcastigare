@@ -47,10 +47,13 @@ class ControlledModel(BaseChatModel):
         self.step += 1
         call = lambda name, args: AIMessage(content="", tool_calls=[{"id": uid(), "name": name, "args": args}])
         final = lambda data: AIMessage(content=json.dumps(data))
-        if "professional furniture design agent" in system:
+        if "design agent of a custom furniture workshop" in system:
             if self.step == 1:
-                message = call("get_project_state", {})
-            elif self.step == 2:
+                # the project, catalog and limits arrive with the request: propose straight away
+                context = user["context"]
+                assert context["project"]["version_id"] and context["catalog"]["materials"]
+                assert "components" not in json.dumps(context["project"]["furniture"])
+                assert context["templates"]["wardrobe"]["limits_mm"]
                 params = {"width_mm": 1000 if user.get("revision") else 900, "height_mm": 2000,
                           "depth_mm": 550, "shelves": 3, "doors": 2,
                           "material_id": catalog_id("pal_white"), "back_material_id": catalog_id("hdf_back")}
@@ -256,9 +259,19 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
             assert stored["order_confirmation"].startswith(b"%PDF-")
             order = (await client.get(f"/orders/{order_id}")).json()
             assert order["client"]["cui"] == "RO12345674" and order["confirmation_asset_id"]
-            assert [o["id"] for o in (await client.get("/orders")).json()] == [order_id]
+            listed = (await client.get("/orders")).json()
+            assert [o["id"] for o in listed] == [order_id]
+            # the list carries the quote and the confirmation, so the page needs no extra requests
+            assert listed[0]["quote"]["id"] == quote_id and listed[0]["paid_minor"] == 0
+            assert listed[0]["confirmation_asset_id"] == order["confirmation_asset_id"]
+            asked = await client.post(f"/projects/{project['project_id']}/ai-access-requests",
+                                      json={"requested_tokens": 1000, "reason": "demo"})
+            assert asked.status_code < 300, asked.text
+            requests = (await client.get("/ai-access-requests")).json()
+            assert [r["project_id"] for r in requests] == [project["project_id"]]
+            assert requests[0]["limit_tokens"] > 0 and requests[0]["status"] == "pending"
             # The accounting export is for staff only.
-            assert (await client.get("/accounting/orders.csv")).status_code == 403
+            assert (await client.get("/accounting/orders.xlsx")).status_code == 403
             run_input["runId"] = uid()
             run_input["forwardedProps"].update(action="documentation", order_id=order_id)
             documented = await client.post("/agent", json=run_input)
@@ -274,11 +287,14 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
                 db.commit()
             packages = (await client.get(f"/orders/{order_id}/documents")).json()
             assert packages[0]["status"] == "preliminary"
-            assert "Mobila Ana SRL" in stored["cut_list"].decode("utf-8-sig")
-            export = await client.get("/accounting/orders.csv")
-            assert export.status_code == 200 and export.headers["content-type"].startswith("text/csv")
-            header, row = export.content.decode("utf-8-sig").splitlines()[:2]
-            assert header.startswith("Nr comanda;") and "RO12345674" in row
+            from io import BytesIO
+            from openpyxl import load_workbook
+            from app.services.xlsx import XLSX_MIME, read_table
+            assert "Mobila Ana SRL" in load_workbook(BytesIO(stored["cut_list"])).active["A2"].value
+            export = await client.get("/accounting/orders.xlsx")
+            assert export.status_code == 200 and export.headers["content-type"] == XLSX_MIME
+            header, rows = read_table(export.content)
+            assert header[0] == "Nr comandă" and rows[0]["CUI"] == "RO12345674"
             package_id = packages[0]["id"]
             review = await client.post(f"/documentation/{package_id}/review", json={"decision": "approved"})
             assert review.status_code == 422  # Missing manufacturing specs cannot be approved away.

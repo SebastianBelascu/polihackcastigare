@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     mcp_url: str = ""
     cors_origins: list[str] = ["http://localhost:3000"]
     default_quota_tokens: int = Field(default=100000, ge=0)
-    max_output_tokens: int = Field(default=2000, ge=128, le=16000)
+    max_output_tokens: int = Field(default=16000, ge=128, le=16000)
     max_agent_steps: int = Field(default=12, ge=1, le=20)
     # Outgoing e-mail (offers). Any SMTP relay: Gmail app password, Resend, Brevo, Mailgun...
     smtp_host: str = ""
@@ -65,7 +65,7 @@ def settings() -> Settings:
         mcp_url=os.getenv("MCP_URL", ""),
         cors_origins=json.loads(os.getenv("CORS_ORIGINS", '["http://localhost:3000"]')),
         default_quota_tokens=int(os.getenv("DEFAULT_QUOTA_TOKENS", "100000")),
-        max_output_tokens=int(os.getenv("MAX_OUTPUT_TOKENS", "2000")),
+        max_output_tokens=int(os.getenv("MAX_OUTPUT_TOKENS", "16000")),
         max_agent_steps=int(os.getenv("MAX_AGENT_STEPS", "12")),
         smtp_host=os.getenv("SMTP_HOST", ""),
         smtp_port=int(os.getenv("SMTP_PORT", "587")),

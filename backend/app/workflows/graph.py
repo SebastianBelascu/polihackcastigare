@@ -167,6 +167,17 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
         raise
 
 
+# The design agent sees the last turns of the chat, each cut to its gist: enough to know what
+# "it", "make it wider" or "yes" refer to, without resending every earlier proposal in full.
+HISTORY_MESSAGES = 10
+HISTORY_CHARS = 600
+
+
+def clip(text: str | None) -> str:
+    text = text or ""
+    return text if len(text) <= HISTORY_CHARS else text[:HISTORY_CHARS] + "…"
+
+
 def build_graph(checkpointer):
     def authorize(state):
         with SessionLocal() as db:
@@ -177,8 +188,8 @@ def build_graph(checkpointer):
         from app.database.models import Message as ChatMessage
         with SessionLocal() as db:
             history = db.scalars(select(ChatMessage).where(ChatMessage.thread_id == state["thread_id"])
-                                 .order_by(ChatMessage.created_at.desc()).limit(20)).all()
-            history = [{"role": m.role, "content": m.content} for m in reversed(history)]
+                                 .order_by(ChatMessage.created_at.desc()).limit(HISTORY_MESSAGES)).all()
+            history = [{"role": m.role, "content": clip(m.content)} for m in reversed(history)]
         payload = {
             "message": state["message"], "history": history,
             "selected_component_ids": state.get("selected_component_ids", []),

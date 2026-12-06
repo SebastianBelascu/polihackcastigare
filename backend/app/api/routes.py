@@ -22,7 +22,8 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.protocols.a2ui import confirmation_surface
-from app.services.commercial import accept_quote, create_quote
+from app.services.commercial import accept_quote, create_quote, quote_group
+from app.services.offer_email import head_of
 from app.database.session import now, session_dependency, uid, SessionLocal
 from app.services.documents import open_blockers, order_context, signed_url, store_asset
 from app.database.models import (
@@ -31,10 +32,11 @@ from app.database.models import (
     ProductionFile, Project, ProjectMember, ProjectVersion, TechnicalReview, WorkflowRun,
     Quote, DesignCandidate, Order, Payment, Role, User,
 )
-from app.services.commercial_docs import furniture_lines, offer_pdf, order_pdf, orders_csv
+from app.services.commercial_docs import furniture_lines, offer_pdf, order_pdf, orders_xlsx
+from app.services.xlsx import XLSX_MIME
 from app.services.projects import (
     candidate, commit, create_project, exact_version, materials_map,
-    propose_add, propose_edit, public_snapshot,
+    project_summary, propose_add, propose_edit, propose_remove, public_snapshot,
 )
 from app.domain.schemas import (
     AccessRequestInput, AddFurniture, BlockerResolutionInput, ClientDetails, ComponentEdit, Contract, CreateProject,
@@ -68,7 +70,9 @@ def list_projects(actor: Actor = AUTH, db: Session = DB):
     if "admin" not in actor.roles:
         member_ids = select(ProjectMember.project_id).where(ProjectMember.user_id == actor.id)
         query = query.where(or_(Project.user_id == actor.id, Project.id.in_(member_ids)))
-    return [record_dict(p) for p in db.scalars(query.order_by(Project.updated_at.desc()))]
+    # Each project carries a summary for the history: design, room, offers and order.
+    return [{**record_dict(p), "summary": project_summary(db, p)}
+            for p in db.scalars(query.order_by(Project.updated_at.desc()))]
 
 
 @router.post("/projects", status_code=201)
@@ -103,6 +107,16 @@ def add_furniture(project_id: UUID, body: AddFurniture, actor: Actor = AUTH, db:
                          body.parameters.model_dump(mode="json"), body.position_mm, body.idempotency_key,
                          body.furniture_type, body.wall_index, body.offset_mm)
     return apply_candidate(db, actor, record, "Furniture added")
+
+
+@router.post("/projects/{project_id}/furniture/{furniture_id}/remove")
+def remove_furniture(project_id: UUID, furniture_id: UUID, body: Mutation, actor: Actor = AUTH,
+                     db: Session = DB):
+    """Takes one furniture out of the design (a new version: undo restores it)."""
+    project_access(db, actor, str(project_id))
+    record = propose_remove(db, actor, str(project_id), str(body.expected_version_id),
+                            str(furniture_id), body.idempotency_key)
+    return apply_candidate(db, actor, record, "Furniture removed")
 
 
 @router.patch("/projects/{project_id}/components/{component_id}")
@@ -191,6 +205,14 @@ class WorkflowInput(Contract):
     action: Literal["design", "estimate", "documentation"] = "design"
     selected_component_ids: list[UUID] = []
     order_id: UUID | None = None
+
+
+def refusal_text(detail) -> str:
+    """One line from an HTTPException detail: a validation result lists its blocking issues."""
+    if isinstance(detail, dict) and "issues" in detail:
+        errors = [i["message"] for i in detail["issues"] if i.get("severity") == "error"]
+        return "; ".join(errors) or "Project validation failed"
+    return detail if isinstance(detail, str) else str(detail)
 
 
 @router.post("/agent")
@@ -327,9 +349,17 @@ async def agent_endpoint(body: RunAgentInput, request: Request, actor: Actor = A
                                 if isinstance(e, AgentUnavailable)), None)
             if unavailable:
                 yield encoder.encode(RunErrorEvent(message=str(unavailable), code="agent_unavailable"))
+            elif isinstance(exc, HTTPException) and exc.status_code == 429:
+                yield encoder.encode(RunErrorEvent(message="Execuția nu a putut fi finalizată.",
+                                                   code="quota_exhausted"))
+            elif isinstance(exc, HTTPException) and 400 <= exc.status_code < 500:
+                # a refusal the user can act on (panel too large, stale version, no prices):
+                # say why instead of a generic failure
+                yield encoder.encode(RunErrorEvent(message=refusal_text(exc.detail),
+                                                   code="rejected"))
             else:
-                code = "quota_exhausted" if isinstance(exc, HTTPException) and exc.status_code == 429 else "workflow_failed"
-                yield encoder.encode(RunErrorEvent(message="Execuția nu a putut fi finalizată.", code=code))
+                yield encoder.encode(RunErrorEvent(message="Execuția nu a putut fi finalizată.",
+                                                   code="workflow_failed"))
         finally:
             with SessionLocal() as session:
                 session.execute(update(ChatThread).where(ChatThread.id == thread_id).values(lease_until=None))
@@ -389,20 +419,33 @@ class QuoteInput(Mutation):
     estimate_id: UUID
 
 
+def quote_payload(db, quote: Quote) -> dict:
+    """A quote with every variant of its offer, cheapest first."""
+    head = head_of(db, quote)
+    out = record_dict(quote, {"idempotency_key"})
+    out["variants"] = [record_dict(q, {"idempotency_key", "specifications_snapshot"})
+                       for q in quote_group(db, head)]
+    return out
+
+
 @router.post("/projects/{project_id}/quotes")
 async def issue_quote(project_id: UUID, body: QuoteInput, actor: Actor = AUTH, db: Session = DB):
     quote = create_quote(db, actor, str(project_id), str(body.estimate_id),
                           str(body.expected_version_id), body.idempotency_key)
-    if quote.pdf_asset_id:
-        return record_dict(quote, {"idempotency_key"})
     user = db.get(User, actor.id)
-    content = offer_pdf(quote, db.get(ProjectVersion, quote.version_id),
-                        db.get(PriceEstimate, quote.estimate_id), materials_map(db),
-                        {"name": user.name if user else "", "email": user.email if user else ""})
-    asset = await store_asset(db, str(project_id), quote.version_id, "quote", "application/pdf", content)
-    quote.pdf_asset_id = asset.id
+    customer = {"name": user.name if user else "", "email": user.email if user else ""}
+    version = db.get(ProjectVersion, quote.version_id)
+    materials = materials_map(db)
+    # One PDF per offer variant; a retried request only fills in what is missing.
+    for q in quote_group(db, quote):
+        if q.pdf_asset_id:
+            continue
+        content = offer_pdf(q, version, db.get(PriceEstimate, q.estimate_id), materials, customer)
+        asset = await store_asset(db, str(project_id), q.version_id, "quote", "application/pdf",
+                                  content)
+        q.pdf_asset_id = asset.id
     db.commit()
-    return record_dict(quote, {"idempotency_key"})
+    return quote_payload(db, quote)
 
 
 class Acceptance(Contract):
@@ -481,22 +524,54 @@ def paid_minor(db: Session, order_id: str) -> int:
 
 @router.get("/orders")
 def list_orders(actor: Actor = AUTH, db: Session = DB):
-    """Orders list for the workshop (and a client's own orders)."""
+    """Orders list for the workshop (and a client's own orders), with each order's quote, so the
+    page needs no request per order. Packages, payments and confirmations are read in one query
+    each: the database is remote and every round trip counts."""
+    rows = visible_orders(db, actor)
+    ids = [order.id for order, *_ in rows]
+    packages: dict[str, DocumentationPackage] = {}
+    paid: dict[str, int] = {}
+    confirmations: dict[str, str] = {}
+    if ids:
+        for package in db.scalars(select(DocumentationPackage).where(
+                DocumentationPackage.order_id.in_(ids)).order_by(DocumentationPackage.created_at)):
+            packages[package.order_id] = package  # the newest one wins
+        for payment in db.scalars(select(Payment).where(Payment.order_id.in_(ids),
+                                                        Payment.status == "confirmed")):
+            paid[payment.order_id] = paid.get(payment.order_id, 0) + payment.amount_minor
+        keys = {confirmation_key(project.id, order.id): order.id for order, _, _, project in rows}
+        for asset_id, key in db.execute(select(Asset.id, Asset.storage_key).where(
+                Asset.storage_key.in_(list(keys)))):
+            confirmations[keys[key]] = asset_id
     out = []
-    for order, quote, version, project in visible_orders(db, actor):
-        package = db.scalar(select(DocumentationPackage).where(
-            DocumentationPackage.order_id == order.id).order_by(DocumentationPackage.created_at.desc()))
+    for order, quote, version, project in rows:
+        package = packages.get(order.id)
         out.append({**record_dict(order, {"delivery_address", "idempotency_key"}),
                     "version_id": version.id, "project_id": project.id, "project_name": project.name,
-                    "client": order.delivery_address or None, "paid_minor": paid_minor(db, order.id),
+                    "client": order.delivery_address or None, "paid_minor": paid.get(order.id, 0),
                     "package_id": package.id if package else None,
                     "package_status": package.status if package else None,
-                    "confirmation_asset_id": db.scalar(select(Asset.id).where(
-                        Asset.storage_key == confirmation_key(project.id, order.id)))})
+                    "confirmation_asset_id": confirmations.get(order.id),
+                    "quote": record_dict(quote, {"idempotency_key"})})
     return out
 
 
-@router.get("/accounting/orders.csv")
+@router.get("/ai-access-requests")
+def all_access_requests(actor: Actor = AUTH, db: Session = DB):
+    """Every AI access request on the projects the actor can open (all of them for an admin), with
+    the project and its quota usage: one query instead of one request per project."""
+    query = (select(AIAccessRequest, AIQuota).join(AIQuota, AIQuota.id == AIAccessRequest.quota_id)
+             .order_by(AIAccessRequest.created_at.desc()))
+    if "admin" not in actor.roles:
+        member_ids = select(ProjectMember.project_id).where(ProjectMember.user_id == actor.id)
+        own = select(Project.id).where(Project.user_id == actor.id)
+        query = query.where(or_(AIQuota.project_id.in_(member_ids), AIQuota.project_id.in_(own)))
+    return [{**record_dict(request), "project_id": quota.project_id,
+             "used_tokens": quota.used_tokens, "reserved_tokens": quota.reserved_tokens,
+             "limit_tokens": quota.limit_tokens} for request, quota in db.execute(query).all()]
+
+
+@router.get("/accounting/orders.xlsx")
 def export_orders(actor: Actor = AUTH, db: Session = DB):
     """Orders export for the accountant: client identity (CUI for companies), VAT split and
     deposit status. Admins see every order; commercial and technical staff see their projects."""
@@ -513,8 +588,8 @@ def export_orders(actor: Actor = AUTH, db: Session = DB):
                                      furniture_lines(quote.specifications_snapshot or version.snapshot,
                                                      materials)],
                         "paid_minor": paid, "status": order.status})
-    return Response(orders_csv(entries), media_type="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": 'attachment; filename="comenzi.csv"'})
+    return Response(orders_xlsx(entries), media_type=XLSX_MIME,
+                    headers={"Content-Disposition": 'attachment; filename="comenzi.xlsx"'})
 
 
 @router.get("/orders/{order_id}/documents")

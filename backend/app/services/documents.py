@@ -1,4 +1,4 @@
-"""Deterministic CSV/DXF/PDF artifacts stored privately and tied to accepted order versions."""
+"""Deterministic Excel/DXF/PDF artifacts stored privately and tied to accepted order versions."""
 
 import csv
 import hashlib
@@ -281,7 +281,8 @@ async def generate_package(db, actor, order_id: str, assessment: dict) -> Docume
                   "explanation": assessment["explanation"], "production_authorized": False})
     db.add(package)
     db.flush()
-    from app.services.commercial_docs import bom_csv, cut_list_csv, production_report_pdf
+    from app.services.commercial_docs import bom_xlsx, cut_list_xlsx, production_report_pdf
+    from app.services.xlsx import XLSX_MIME
     from app.services.projects import materials_map
     sheets = db.scalars(select(NestingSheet).where(NestingSheet.nesting_job_id == package.nesting_job_id)).all()
     materials = materials_map(db)
@@ -296,9 +297,9 @@ async def generate_package(db, actor, order_id: str, assessment: dict) -> Docume
     # The DXF is drawn from the same cutting plan the price and the BOM sheet count came from.
     nesting = nesting_plan(db, package.nesting_job_id)
     outputs = [
-        ("bom", "text/csv", bom_csv(order, sheets, materials, offers, suppliers,
-                                    parts=parts)),
-        ("cut_list", "text/csv", cut_list_csv(order, version, ctx["items"], materials, client,
+        ("bom", XLSX_MIME, bom_xlsx(order, sheets, materials, offers, suppliers,
+                                    parts=parts, snapshot=version.snapshot)),
+        ("cut_list", XLSX_MIME, cut_list_xlsx(order, version, ctx["items"], materials, client,
                                               nesting)),
         ("dxf", "application/dxf", dxf_bytes(ctx["items"], nesting, materials)),
         ("report", "application/pdf", production_report_pdf(

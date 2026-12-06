@@ -44,13 +44,23 @@ def run_api():
 
 
 def pipe(name: str, stream):
+    """Copy one process's output to this console. It must keep reading whatever happens: a child
+    whose pipe is no longer drained blocks on its next print (an agent would hang mid-task)."""
     width = max(len(n) for n in ["api", *AGENTS])
     for raw in iter(stream.readline, b""):
         line = SECRET_IN_URL.sub("://***@", raw.decode("utf-8", errors="replace").rstrip())
-        print(f"[{name:<{width}}] {line}", flush=True)
+        try:
+            print(f"[{name:<{width}}] {line}", flush=True)
+        except Exception:  # noqa: BLE001 - a line that cannot be shown is dropped, not fatal
+            pass
 
 
 def main():
+    # Redirected to a file on Windows the console encoding is cp1252: write UTF-8 instead, and
+    # replace anything that still cannot be encoded (e.g. "→" in an agent's log line).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     load_env()
     if sys.argv[1:] == ["api"]:
         run_api()

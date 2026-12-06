@@ -42,6 +42,18 @@ def point_in_polygon(p: Point, poly: list[Point]) -> bool:
     return inside
 
 
+def distance_to_outline(p: Point, poly: list[Point]) -> float:
+    """Shortest distance from a point to the room's walls (mm)."""
+    best = float("inf")
+    for i, a in enumerate(poly):
+        b = poly[(i + 1) % len(poly)]
+        dx, dz = b[0] - a[0], b[1] - a[1]
+        length2 = dx * dx + dz * dz or 1.0
+        t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / length2))
+        best = min(best, hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dz))
+    return best
+
+
 def walls(outline: list[Point]) -> list[Wall]:
     out = []
     n = len(outline)
