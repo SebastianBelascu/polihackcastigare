@@ -614,8 +614,13 @@ def kitchen(p: FurnitureParameters, furniture_id: str, previous: Furniture | Non
                   (x0 + j*step, UPPER_Y + NICHE_H, 0), FLAT)
         panel(f"k_niche_left_{r+1}", "side", UPPER_D, NICHE_H - 2*T, T, (x0 + T, UPPER_Y + T, 0), SIDE)
         panel(f"k_niche_right_{r+1}", "side", UPPER_D, NICHE_H - 2*T, T, (x1, UPPER_Y + T, 0), SIDE)
-        panel(f"k_niche_back_{r+1}", "back", x1 - x0 - 2*T, NICHE_H - 2*T, T,
-              (x0 + T, UPPER_Y + T, 0), material=p.accent_material_id)
+        # The back is cut in the same pieces as the top and bottom: one board over a long run
+        # would not fit a sheet (2800 mm).
+        back = (x1 - x0 - 2*T) / pieces
+        for j in range(pieces):
+            suffix = f"{r+1}" + (f"_{j+1}" if pieces > 1 else "")
+            panel(f"k_niche_back_{suffix}", "back", back, NICHE_H - 2*T, T,
+                  (x0 + T + j*back, UPPER_Y + T, 0), material=p.accent_material_id)
 
     # Continuous 38 mm worktop over each run of base units, cut in slabs of at most 4000 mm.
     # worktop_ends_mm carries it on past the end units (to meet the worktop of an L's other run).

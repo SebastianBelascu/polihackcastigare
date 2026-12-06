@@ -154,7 +154,7 @@ Mutațiile acceptă `expected_version_id` și `idempotency_key`. Un conflict ret
 }
 ```
 
-Evenimente: lifecycle, `workflow.stage`, snapshot inițial, delta RFC 6902 și snapshot final autoritativ, plus mesajul final al agentului. Etapele sunt statusuri reale, nu procente de progres inventate. Textul final este emis după răspunsul agentului; streamingul token-cu-token OpenAI nu este implementat.
+Evenimente: lifecycle, `STEP_STARTED`/`STEP_FINISHED` pe fiecare nod al grafului (și `workflow.stage`, păstrat pentru compatibilitate), `TOOL_CALL_*` pentru apelurile de tool ale agentului (venite prin A2A streaming), `CUSTOM a2a.task` cu stările reale ale taskurilor A2A, `CUSTOM a2ui` cu suprafețele A2UI, snapshot inițial, delta RFC 6902 și snapshot final autoritativ, plus mesajul final al agentului. O propunere de confirmat încheie rularea cu `RUN_FINISHED.outcome = {type: "interrupt", interrupts: [...]}`; răspunsul vine în `RunAgentInput.resume`. Etapele sunt statusuri reale, nu procente de progres inventate. Textul final este emis după răspunsul agentului; streamingul token-cu-token OpenAI nu este implementat.
 
 Frontendul nu poate injecta tools, prompturi de sistem sau stare internă prin `tools/context/state`. Backendul folosește contractele sale, istoricul autorizat și snapshotul persistent.
 

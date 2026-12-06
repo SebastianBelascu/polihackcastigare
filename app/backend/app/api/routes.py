@@ -7,8 +7,10 @@ from typing import Literal
 from uuid import UUID, uuid5
 
 from ag_ui.core import (
-    CustomEvent, RunAgentInput, RunErrorEvent, RunFinishedEvent, RunStartedEvent,
-    StateSnapshotEvent, TextMessageContentEvent, TextMessageEndEvent, TextMessageStartEvent,
+    CustomEvent, Interrupt, RunAgentInput, RunErrorEvent, RunFinishedEvent,
+    RunFinishedInterruptOutcome, RunStartedEvent, StateSnapshotEvent, StepFinishedEvent,
+    StepStartedEvent, TextMessageContentEvent, TextMessageEndEvent, TextMessageStartEvent,
+    ToolCallArgsEvent, ToolCallEndEvent, ToolCallResultEvent, ToolCallStartEvent,
 )
 from ag_ui.encoder import EventEncoder
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
@@ -21,7 +23,7 @@ from ag_ui.core import StateDeltaEvent
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from app.protocols.a2ui import confirmation_surface
+from app.protocols.a2ui import agent_surface, confirmation_surface
 from app.services.commercial import accept_quote, create_quote, quote_group
 from app.services.offer_email import head_of
 from app.database.session import now, session_dependency, uid, SessionLocal
@@ -215,6 +217,31 @@ def refusal_text(detail) -> str:
     return detail if isinstance(detail, str) else str(detail)
 
 
+def protocol_events(event, open_steps: list[str]) -> list:
+    """One event of the workflow's custom stream as AG-UI events.
+
+    Steps come from the graph nodes; tool calls and A2A task updates come from the agents, over
+    A2A streaming. Only names, short arguments and outcomes are public: no prompts, no tool output.
+    """
+    if not isinstance(event, dict):
+        return []
+    kind = event.get("type")
+    if kind == "step_started":
+        open_steps.append(event["step"])
+        return [StepStartedEvent(step_name=event["step"])]
+    if kind == "tool_call":
+        call_id = str(event.get("id") or uid())
+        return [ToolCallStartEvent(tool_call_id=call_id, tool_call_name=str(event.get("name"))),
+                ToolCallArgsEvent(tool_call_id=call_id, delta=str(event.get("args") or "{}")),
+                ToolCallEndEvent(tool_call_id=call_id)]
+    if kind == "tool_result":
+        return [ToolCallResultEvent(message_id=uid(), tool_call_id=str(event.get("id") or uid()),
+                                    content=str(event.get("status") or "success"))]
+    if kind == "a2a":
+        return [CustomEvent(name="a2a.task", value={k: v for k, v in event.items() if k != "type"})]
+    return []
+
+
 @router.post("/agent")
 async def agent_endpoint(body: RunAgentInput, request: Request, actor: Actor = AUTH, db: Session = DB):
     try:
@@ -293,17 +320,32 @@ async def agent_endpoint(body: RunAgentInput, request: Request, actor: Actor = A
     db.commit()
     thread_id, project_id = thread.id, thread.project_id
     initial_snapshot = public_snapshot(db, actor, project_id)
+    # The stream can run for minutes and uses its own short sessions: give this request's
+    # connection back to the pool now instead of holding it until the stream ends.
+    db.close()
     encoder = EventEncoder(accept=request.headers.get("accept"))
 
     async def stream():
         try:
             yield encoder.encode(RunStartedEvent(thread_id=thread_id, run_id=body.run_id))
             yield encoder.encode(StateSnapshotEvent(snapshot=initial_snapshot))
+            open_steps: list[str] = []
             async with asyncio.timeout(600):
-                async for update_value in graph.astream(graph_input, config, stream_mode="updates"):
-                    for node in update_value:
+                async for mode, chunk in graph.astream(graph_input, config,
+                                                       stream_mode=["updates", "custom"]):
+                    if mode == "custom":
+                        for event in protocol_events(chunk, open_steps):
+                            yield encoder.encode(event)
+                        continue
+                    for node in chunk:
                         if node != "__interrupt__":
                             yield encoder.encode(CustomEvent(name="workflow.stage", value={"stage": node}))
+                            if node in open_steps:
+                                open_steps.remove(node)
+                                yield encoder.encode(StepFinishedEvent(step_name=node))
+            # A node suspended by an interrupt has started but not finished: close its step.
+            for node in open_steps:
+                yield encoder.encode(StepFinishedEvent(step_name=node))
             state = await graph.aget_state(config)
             with SessionLocal() as session:
                 snapshot = public_snapshot(session, actor, project_id)
@@ -315,9 +357,21 @@ async def agent_endpoint(body: RunAgentInput, request: Request, actor: Actor = A
                 if text:
                     session.add(Message(thread_id=thread_id, role="assistant", content={"text": text}))
                 session.commit()
+            interrupts = []
             for item in state.interrupts:
                 snapshot["pending_interaction"] = {"id": item.id, **item.value}
                 for message in confirmation_surface(item.id, item.value["message"], item.value["expected_version_id"]):
+                    yield encoder.encode(CustomEvent(name="a2ui", value=message))
+                interrupts.append(Interrupt(
+                    id=item.id, reason=item.value["kind"], message=item.value["message"],
+                    response_schema={"type": "object", "required": ["approved"],
+                                     "properties": {"approved": {"type": "boolean"}}},
+                    metadata={"candidate_id": item.value["candidate_id"],
+                              "expected_version_id": item.value["expected_version_id"]}))
+            result = state.values.get("result") or {}
+            if not interrupts and result.get("needs_details") and result.get("ui"):
+                # The form the design agent chose for its question, checked against the catalog.
+                for message in agent_surface(f"ui_{run_id}", result["ui"]):
                     yield encoder.encode(CustomEvent(name="a2ui", value=message))
             delta = jsonpatch.make_patch(initial_snapshot, snapshot).patch
             if delta:
@@ -328,8 +382,10 @@ async def agent_endpoint(body: RunAgentInput, request: Request, actor: Actor = A
                 yield encoder.encode(TextMessageStartEvent(message_id=message_id, role="assistant"))
                 yield encoder.encode(TextMessageContentEvent(message_id=message_id, delta=text))
                 yield encoder.encode(TextMessageEndEvent(message_id=message_id))
-            yield encoder.encode(RunFinishedEvent(thread_id=thread_id, run_id=body.run_id,
-                                                   result=state.values.get("result", {})))
+            yield encoder.encode(RunFinishedEvent(
+                thread_id=thread_id, run_id=body.run_id, result=state.values.get("result", {}),
+                outcome=RunFinishedInterruptOutcome(type="interrupt", interrupts=interrupts)
+                if interrupts else None))
         except (asyncio.CancelledError, GeneratorExit):
             with SessionLocal() as session:
                 run = session.get(WorkflowRun, run_id)

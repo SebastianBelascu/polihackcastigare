@@ -20,4 +20,6 @@ Tools acoperă citirea proiectului, catalogul/regulile, cerințe, propuneri geom
 4. Frontendul randează componentele și mapează `resolve_design_confirmation` la un `ResumeEntry` cu ID-ul interacțiunii și decizie booleană.
 5. Backendul revalidează interacțiunea și versiunea; un mesaj natural „aprob” nu înlocuiește confirmarea explicită.
 
+Formularele le alege agentul de design. Când pune o întrebare, rezultatul lui are câmpul `ui`: o componentă din catalogul atelierului (`KitchenBrief`, `WardrobeBrief`, `PlacePicker`) și proprietățile ei. `agent_surface` verifică alegerea față de `CATALOG` și produce `surfaceUpdate` + `beginRendering` cu `catalogId`. O componentă din afara catalogului nu ajunge la client. Clientul umple formularul cu datele lui (planul camerei, materialele).
+
 Nu se trimit cod executabil, URL-uri arbitrare sau acțiuni inventate de LLM către renderer.

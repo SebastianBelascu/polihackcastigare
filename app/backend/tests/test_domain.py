@@ -1203,3 +1203,24 @@ def test_kitchen_layout_stops_before_a_door_and_explains_what_does_not_fit(db, a
         plan_kitchen(room.walls(), [0, 2], [], apps)
     with pytest.raises(ValueError, match="do not fit"):
         plan_kitchen(room.walls(), [0], [1500], apps)
+
+
+@pytest.mark.parametrize("walls", [[0], [0, 1], [3, 0], [0, 1, 2]])
+@pytest.mark.parametrize("accent", ["pal_oak", "pal_nuc"])
+def test_kitchen_with_a_long_niche_can_be_priced(db, actor, walls, accent):
+    """A niche over a long run is cut in pieces that fit a sheet, back board included: the
+    kitchen the agent proposes must always reach an estimate."""
+    from app.domain.schemas import Room
+    from app.services.projects import propose_kitchen
+    room = Room(width_mm=4200, height_mm=2600, depth_mm=3600, measurements_status="confirmed")
+    project = create_project(db, actor, "Niche", Snapshot(room=room))
+    layout = {"walls": walls, "upper": "niche", "tall_oven": True,
+              "material_id": catalog_id("pal_alb_mat"), "back_material_id": catalog_id("hdf_back"),
+              "worktop_material_id": catalog_id("blat_piatra_alba"),
+              "front_material_id": catalog_id("pal_cashmere"), "accent_material_id": catalog_id(accent),
+              "handle_id": catalog_id("accessory:handle_gola_black")}
+    record = propose_kitchen(db, actor, project.id, project.current_version_id, layout, uid())
+    assert record.status == "valid"
+    version = commit(db, actor, record.id, "kitchen", source="agent")
+    prepared = prepare_estimate(db, actor, project.id, version.id)
+    assert prepared["summary"]["sheet_count"] > 0

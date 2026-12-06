@@ -38,11 +38,22 @@ def ensure_running(agent_run_id: str):
 
 
 class QuotaAndTrace(AgentMiddleware):
-    def __init__(self, agent: str, grant: dict, model_name: str):
+    def __init__(self, agent: str, grant: dict, model_name: str, progress=None):
         super().__init__()
         self.agent, self.grant, self.model_name = agent, grant, model_name
         self.log = logging.getLogger(f"agent.{agent}")
         self.step = 0
+        # Each tool call and its outcome is reported to the A2A task as a status update.
+        self.progress = progress
+
+    async def _report(self, data: dict):
+        if not self.progress:
+            return
+        try:
+            await self.progress(data)
+        except Exception:
+            # Progress is informative: a lost update must never stop the agent.
+            self.log.debug("[%s] progress update dropped", self.agent, exc_info=True)
 
     def _estimate(self, request) -> int:
         messages = [m.model_dump(exclude_none=True) for m in request.messages]
@@ -77,6 +88,8 @@ class QuotaAndTrace(AgentMiddleware):
             for call in ai.tool_calls:
                 self.log.info("[%s] pas %d · model → %s %s", self.agent, self.step, call["name"],
                               short(call["args"]))
+                await self._report({"kind": "tool_call", "id": call["id"], "name": call["name"],
+                                    "args": short(call["args"], 400)})
         else:
             self.log.info("[%s] pas %d · model → răspuns final", self.agent, self.step)
         self.log.info("[%s] pas %d · tokeni %s · %.1f s", self.agent, self.step, tokens, elapsed)
@@ -91,4 +104,7 @@ class QuotaAndTrace(AgentMiddleware):
         mark = "←" if status == "success" else "← EROARE"
         self.log.info("[%s] %s %s (%.1f s) %s", self.agent, mark, name, elapsed,
                       short(getattr(result, "content", result)))
+        # Only the outcome is public; the raw tool output stays inside the agent.
+        await self._report({"kind": "tool_result", "id": request.tool_call["id"], "name": name,
+                            "status": "success" if status == "success" else "error"})
         return result

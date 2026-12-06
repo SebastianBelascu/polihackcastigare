@@ -47,7 +47,37 @@ class ControlledModel(BaseChatModel):
         self.step += 1
         call = lambda name, args: AIMessage(content="", tool_calls=[{"id": uid(), "name": name, "args": args}])
         final = lambda data: AIMessage(content=json.dumps(data))
-        if "design agent of a custom furniture workshop" in system:
+        if "design agent of a custom furniture workshop" in system and "vag" in user["message"]:
+            # nothing says which piece: the agent asks, and chooses the form itself (A2UI)
+            message = final({"message": "Ce piesă îți dorești?", "candidate_id": None,
+                             "clarification": "Ce piesă îți dorești?", "requires_confirmation": False,
+                             "ui": {"component": "WardrobeBrief", "note": "Alege piesa și cotele.",
+                                    "furniture_type": "bookcase"}})
+        elif "design agent of a custom furniture workshop" in system and self.step == 2 \
+                and "ieftin" in user["message"]:
+            # the client talks about money: the design agent consults the pricing agent (A2A)
+            assert isinstance(last, ToolMessage) and last.status == "success", last
+            message = call("consult_pricing_agent", {
+                "question": "Ce scumpește dulapul?", "candidate_id": json.loads(last.content)["candidate_id"]})
+        elif "design agent of a custom furniture workshop" in system and self.step == 3:
+            assert isinstance(last, ToolMessage) and last.status == "success", last
+            advice = json.loads(last.content)
+            assert advice["cost_drivers"] == ["PAL alb, 2 uși"] and advice["fits_budget"] is None
+            proposed = next(m for m in messages if isinstance(m, ToolMessage)
+                            and "candidate_id" in m.content)
+            message = final({"message": "Dulapul e gata; ușile îl scumpesc cel mai mult.",
+                             "candidate_id": json.loads(proposed.content)["candidate_id"],
+                             "clarification": None, "requires_confirmation": True})
+        elif "pricing agent of a custom furniture workshop, consulted" in system:
+            if self.step == 1:
+                message = call("get_pricing_context", {})
+            else:
+                asked = json.loads(last.content)
+                assert asked["consultation"] is True and asked["proposed_furniture"][0]["parameters"]
+                message = final({"message": "Ușile sunt partea scumpă.", "fits_budget": None,
+                                 "cost_drivers": ["PAL alb, 2 uși"],
+                                 "cheaper_alternatives": ["O singură ușă"]})
+        elif "design agent of a custom furniture workshop" in system:
             if self.step == 1:
                 # the project, catalog and limits arrive with the request: propose straight away
                 context = user["context"]
@@ -102,6 +132,14 @@ async def serve(app, sock):
 
 def sse_events(response):
     return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+
+def a2a_events(events):
+    return [e["value"] for e in events if e["type"] == "CUSTOM" and e.get("name") == "a2a.task"]
+
+
+def a2ui_messages(events):
+    return [e["value"] for e in events if e["type"] == "CUSTOM" and e.get("name") == "a2ui"]
 
 
 @pytest.mark.asyncio
@@ -196,6 +234,43 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
                          "tools": [], "context": [], "forwardedProps": {
                              "project_id": project["project_id"],
                              "expected_version_id": project["version_id"]}}
+            # A vague request: the agent ends its A2A task in input-required and chooses the form.
+            vague = {**run_input, "runId": uid(),
+                     "messages": [{"id": uid(), "role": "user", "content": "ceva vag"}]}
+            events = sse_events(await client.post("/agent", json=vague))
+            assert not [e for e in events if e["type"] == "RUN_ERROR"], events
+            assert "input-required" in [e.get("state") for e in a2a_events(events)]
+            assert events[-1]["result"]["needs_details"] is True and "outcome" not in events[-1]
+            update, begin = a2ui_messages(events)
+            from app.protocols.a2ui import CATALOG_ID, agent_surface
+            assert begin["beginRendering"]["catalogId"] == CATALOG_ID
+            assert update["surfaceUpdate"]["components"] == [{"id": "root", "component": {"WardrobeBrief": {
+                "note": {"literalString": "Alege piesa și cotele."},
+                "furnitureType": {"literalString": "bookcase"},
+                "submitAction": {"name": "submit_brief"}, "skipAction": {"name": "skip"}}}}]
+            # A component outside the catalog never reaches the client.
+            assert agent_surface("s", {"component": "Script", "note": "x"}) == []
+
+            # A request about money: design consults pricing, agent to agent, over A2A.
+            other_thread = (await client.post(f"/projects/{project['project_id']}/threads")).json()["thread_id"]
+            cheap = {**run_input, "runId": uid(), "threadId": other_thread,
+                     "messages": [{"id": uid(), "role": "user", "content": "Un dulap ieftin"}]}
+            events = sse_events(await client.post("/agent", json=cheap))
+            assert not [e for e in events if e["type"] == "RUN_ERROR"], events
+            peer = [e for e in a2a_events(events) if e["from"] == "design" and e["to"] == "pricing"]
+            assert {"message/stream", "tasks/statusUpdate", "tasks/get"} <= {e["method"] for e in peer}
+            assert peer[-1]["state"] == "completed" and peer[-1]["task_id"]
+            assert "consult_pricing_agent" in [e["toolCallName"] for e in events
+                                               if e["type"] == "TOOL_CALL_START"]
+            with session_factory() as db:
+                runs = db.scalars(select(AgentRun).where(AgentRun.idempotency_key.contains(":consult:"))).all()
+                assert len(runs) == 1 and runs[0].status == "completed" and runs[0].a2a_task_id
+            pending = events[-1]["outcome"]["interrupts"][0]
+            dismiss = {**cheap, "runId": uid(), "resume": [{"interruptId": pending["id"], "status": "cancelled"}]}
+            events = sse_events(await client.post("/agent", json=dismiss))
+            assert not [e for e in events if e["type"] == "RUN_ERROR"], events
+            assert "outcome" not in events[-1]
+
             response = await client.post("/agent", json=run_input)
             assert response.status_code == 200, response.text
             events = sse_events(response)
@@ -205,6 +280,32 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
             assert snapshot["furniture"] == []  # No mutation before explicit approval.
             assert any(e.get("name") == "a2ui" for e in events)
             interaction = snapshot["pending_interaction"]
+            # AG-UI: real steps, the agent's tool calls, and the interrupt as the run outcome.
+            types = [e["type"] for e in events]
+            started = [e["stepName"] for e in events if e["type"] == "STEP_STARTED"]
+            finished = [e["stepName"] for e in events if e["type"] == "STEP_FINISHED"]
+            assert started == ["authorize", "design", "approve"] and sorted(started) == sorted(finished)
+            tool = next(e for e in events if e["type"] == "TOOL_CALL_START")
+            assert tool["toolCallName"] == "propose_furniture"
+            assert types.index("TOOL_CALL_START") < types.index("TOOL_CALL_ARGS") < types.index("TOOL_CALL_END")
+            result = next(e for e in events if e["type"] == "TOOL_CALL_RESULT")
+            assert result["toolCallId"] == tool["toolCallId"] and result["content"] == "success"
+            assert "execution_token" not in response.text
+            outcome = events[-1]["outcome"]
+            assert outcome["type"] == "interrupt" and outcome["interrupts"][0]["id"] == interaction["id"]
+            assert outcome["interrupts"][0]["metadata"]["candidate_id"] == interaction["candidate_id"]
+            # A2A: streamed task updates with the real task id, ending in completed.
+            trace = a2a_events(events)
+            assert trace[0]["method"] == "message/stream" and trace[0]["to"] == "design"
+            states = [e["state"] for e in trace if e["method"] == "tasks/statusUpdate"]
+            assert states[0] == "submitted" and "working" in states and states[-1] == "completed"
+            with session_factory() as db:
+                assert trace[-1]["task_id"] in {r.a2a_task_id for r in db.scalars(select(AgentRun))}
+            # State: the first snapshot plus the delta is exactly the final snapshot.
+            import jsonpatch
+            snapshots = [e["snapshot"] for e in events if e["type"] == "STATE_SNAPSHOT"]
+            delta = [op for e in events if e["type"] == "STATE_DELTA" for op in e["delta"]]
+            assert jsonpatch.apply_patch(snapshots[0], delta) == snapshots[-1]
             run_input["runId"] = uid()
             run_input["resume"] = [{"interruptId": interaction["id"], "status": "resolved",
                                      "payload": {"approved": False}}]
@@ -321,7 +422,9 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
             assert late.status_code == 409
         with session_factory() as db:
             runs = db.scalars(select(AgentRun)).all()
-            assert len(runs) == 4 and all(r.status == "completed" for r in runs)
+            # two proposals, the estimate, the documentation; plus the question, the budget
+            # proposal and the pricing agent consulted by the design agent
+            assert len(runs) == 7 and all(r.status == "completed" for r in runs)
             assert all(r.a2a_task_id for r in runs)
             assert len(db.scalars(select(ProjectVersion)).all()) == 2
             assert db.scalars(select(AgentEvent).where(AgentEvent.protocol == "MCP")).all()

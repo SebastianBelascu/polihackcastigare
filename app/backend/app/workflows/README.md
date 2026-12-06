@@ -33,8 +33,12 @@ Documentation & Execution Agent primește comanda și versiunea acceptată, cons
 
 1. Creează execuția persistentă și sesiunea agentului sau reutilizează rezultatul unei execuții deja finalizate.
 2. Citește Agent Card de la URL-ul configurat și verifică endpointul allowlisted.
-3. Trimite mesajul prin transportul JSON-RPC A2A și tratează lifecycle-ul taskului, inclusiv polling limitat.
+3. Trimite mesajul prin `message/stream` (JSON-RPC A2A) și urmărește stările taskului. Dacă stream-ul cade după ce taskul a pornit, continuă cu `tasks/get` (polling limitat). `input-required` de la agentul de design e un sfârșit de tură valid: întrebarea lui devine răspunsul.
 4. Persistă task/context/message IDs și rezultatul structurat.
 5. O execuție deja pornită, cu rezultat incert, nu este relansată automat cu aceeași cheie.
 
 Nu există un LLM de orchestrare separat sau bucle autonome nelimitate.
+
+## Ce publică graful pe stream
+
+Nodurile își anunță pornirea, iar `call_agent` publică fiecare eveniment A2A (trimitere, stare, artefact) și fiecare apel de tool al agentului, prin `get_stream_writer()`. API-ul le transformă în evenimente AG-UI. `call_agent` e folosit și de agentul de design, ca să consulte agentul de pricing (`caller="design"`).

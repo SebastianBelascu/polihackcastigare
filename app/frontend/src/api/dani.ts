@@ -2,8 +2,11 @@
 //
 // Implementează aceeași interfață ca mock-ul (Backend + AgentClient) și traduce în ambele sensuri:
 //   - snapshotul lui (name, parameters, cameră-cutie, issues cu component_id) → contractul nostru;
-//   - A2UI v0.8 (surfaceUpdate / beginRendering) → ConfirmationDialog din catalogul nostru;
-//   - `CUSTOM workflow.stage` → STEP_STARTED + urma A2A pentru jurnal;
+//   - A2UI v0.8 (surfaceUpdate / beginRendering), prin procesorul din a2uiAdapter.ts: confirmarea
+//     (catalogul standard) și formularul ales de agentul de design (catalogul atelierului);
+//   - AG-UI: STEP_* și TOOL_CALL_* trec mai departe așa cum vin; STATE_DELTA se aplică pe snapshot;
+//     interacțiunea de confirmat vine în RUN_FINISHED.outcome.interrupts;
+//   - `CUSTOM a2a.task` (evenimentele reale ale taskurilor A2A) → jurnalul de activitate;
 //   - răspunsul la formular → RunAgentInput.resume (LangGraph interrupt);
 //   - estimarea și documentația, care la el sunt stream-uri AG-UI, nu REST simplu.
 // Ce nu are rută (stoc, aprovizionare, plată demo, mutare/rotire) e ascuns din UI prin capabilities.ts.
@@ -15,6 +18,8 @@ import { auth } from './auth';
 import { session } from './session';
 import { capabilities } from './capabilities';
 import { readSse } from './http';
+import { createA2uiProcessor, type ResolvedSurface } from './a2uiAdapter';
+import { applyPatch } from '../state/patch';
 import { rectOutline } from '../lib/room';
 import { briefData, briefMessage } from '../lib/brief';
 import { kitchenData, kitchenMessage } from '../lib/kitchen';
@@ -22,7 +27,7 @@ import { placeData, placeMessage } from '../lib/place';
 import { EXT_OF_MIME, XLSX_MIME } from '../lib/files';
 import { walls as roomWalls } from '../lib/room';
 import { TEMPLATES, templateOf, type FurnitureKind } from '../lib/templates';
-import type { AgUiEvent, ActivityEntry, RunAgentInput } from '../contract/agui';
+import type { AgentId, AgUiEvent, ActivityEntry, JsonPatchOp, RunAgentInput } from '../contract/agui';
 import type { A2UISurface } from '../contract/a2ui';
 import type {
   AccessRequest,
@@ -1420,6 +1425,38 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
   const FIRST: Record<string, string> = { design: 'design', estimate: 'prepare', documentation: 'documentation' };
 
   const activity = (value: ActivityEntry): AgUiEvent => ({ type: 'CUSTOM', name: 'activity', value });
+
+  /** Numele agenților din backend → cele din jurnal. */
+  const A2A_AGENT: Record<string, AgentId> = { langgraph: 'langgraph', design: 'design', pricing: 'pricing', documentation_execution: 'execution' };
+  const A2A_STATE: Record<string, string> = {
+    submitted: 'task primit',
+    working: 'lucrează',
+    completed: 'task încheiat',
+    'input-required': 'are nevoie de răspunsul clientului',
+    failed: 'task eșuat',
+  };
+  interface A2aTaskEvent {
+    from?: string;
+    to?: string;
+    method?: string;
+    direction?: 'request' | 'response';
+    task_id?: string | null;
+    state?: string;
+    artifact?: string;
+  }
+  /** Un eveniment real al unui task A2A (trimis de backend) ca rând de jurnal. */
+  function a2aActivity(v: A2aTaskEvent): ActivityEntry | null {
+    const caller = A2A_AGENT[v.from ?? ''];
+    const agent = A2A_AGENT[v.to ?? ''];
+    if (!caller || !agent || !v.method) return null;
+    const task = v.task_id ? `task ${v.task_id.slice(0, 8)}` : '';
+    if (v.direction === 'request') {
+      const what = caller === 'langgraph' ? (Object.values(NODE_AGENT).find((n) => n[0] === agent)?.[1] ?? 'Cerere') : 'Întrebare despre cost, de la agent la agent';
+      return { protocol: 'A2A', from: caller, to: agent, method: v.method, summary: what, direction: 'request' };
+    }
+    const what = v.artifact ? `rezultat structurat (${v.artifact})` : (A2A_STATE[v.state ?? ''] ?? v.state ?? '');
+    return { protocol: 'A2A', from: agent, to: caller, method: v.method, summary: [task, what].filter(Boolean).join(' · '), direction: 'response' };
+  }
   const step = (stepName: string): AgUiEvent => ({ type: 'STEP_STARTED', stepName });
   const say = (text: string): AgUiEvent[] => {
     const messageId = newKey();
@@ -1644,44 +1681,100 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
 
   /** Traduce un stream al backendului în evenimentele frontendului. */
   async function* translate(events: AsyncIterable<Record<string, unknown>>, ctx: { pid: string; action: string; threadId: string; quiet?: boolean; kitchen?: boolean; request?: string }): AsyncGenerator<AgUiEvent> {
-    const comps = new Map<string, Record<string, unknown>>();
+    const a2ui = createA2uiProcessor();
     let pendingSurface: { id: string; message: string; labels: Record<string, string> } | null = null;
+    /** formularul ales de agent (catalogul atelierului) */
+    let agentSurface = null as Extract<ResolvedSurface, { kind: 'catalog' }> | null;
+    /** interacțiunea de confirmat, din RUN_FINISHED.outcome (AG-UI) */
+    type RunInterrupt = { id: string; message?: string; metadata?: { candidate_id?: string; expected_version_id?: string } };
+    let interrupt = null as RunInterrupt | null;
     let lastText = '';
     let finished: Record<string, unknown> | null = null;
     let current = ctx.action === 'resume' ? 'apply' : 'authorize';
     const startVersion = raw.get(ctx.pid)?.version_id;
+    // un backend care trimite pași și taskuri A2A reale nu mai are nevoie de cele deduse aici
+    let realSteps = false;
+    let realA2a = false;
+    let announced = false;
+    const a2aSeen = new Set<string>();
+    // snapshotul brut al rulării: STATE_DELTA se aplică pe el
+    let rawSnap: DSnapshot | null = null;
+    let patched: string | null = null;
 
     for await (const ev of events) {
       switch (ev.type) {
         case 'RUN_STARTED':
           if (!ctx.quiet) yield { type: 'RUN_STARTED', threadId: String(ev.threadId ?? ''), runId: String(ev.runId ?? '') };
-          if (!ctx.quiet) yield step(current);
           break;
-        case 'STATE_SNAPSHOT':
-          yield { type: 'STATE_SNAPSHOT', snapshot: mapSnapshot(ev.snapshot as DSnapshot) };
+        case 'STEP_STARTED':
+        case 'STEP_FINISHED':
+          // pașii reali ai grafului (AG-UI)
+          realSteps = true;
+          if (!ctx.quiet && typeof ev.stepName === 'string') yield { type: ev.type, stepName: ev.stepName };
           break;
-        case 'STATE_DELTA':
-          break; // urmează oricum snapshotul complet
+        case 'TOOL_CALL_START':
+        case 'TOOL_CALL_ARGS':
+        case 'TOOL_CALL_END':
+        case 'TOOL_CALL_RESULT':
+          // apelurile de tool ale agentului, venite prin A2A streaming
+          if (!ctx.quiet) yield ev as unknown as AgUiEvent;
+          break;
+        case 'STATE_SNAPSHOT': {
+          rawSnap = ev.snapshot as DSnapshot;
+          // același conținut tocmai a fost aplicat din STATE_DELTA
+          if (patched !== null && patched === JSON.stringify(rawSnap)) {
+            patched = null;
+            break;
+          }
+          patched = null;
+          yield { type: 'STATE_SNAPSHOT', snapshot: mapSnapshot(rawSnap) };
+          break;
+        }
+        case 'STATE_DELTA': {
+          const ops = (Array.isArray(ev.delta) ? ev.delta : []) as JsonPatchOp[];
+          // subsetul pe care îl știm aplica; altfel așteptăm snapshotul complet care urmează
+          if (!rawSnap || !ops.length || !ops.every((o) => o.op === 'add' || o.op === 'replace' || o.op === 'remove')) break;
+          try {
+            rawSnap = applyPatch(rawSnap, ops);
+            patched = JSON.stringify(rawSnap);
+            yield { type: 'STATE_SNAPSHOT', snapshot: mapSnapshot(rawSnap) };
+          } catch {
+            patched = null;
+          }
+          break;
+        }
         case 'CUSTOM': {
           if (ctx.quiet) break;
-          if (ev.name === 'workflow.stage') {
+          if (ev.name === 'a2a.task') {
+            // evenimentele reale ale taskului A2A: trimiterea, stările, artefactul
+            realA2a = true;
+            const v = ev.value as A2aTaskEvent;
+            const key = `${v.from}>${v.to}:${v.method}:${v.state ?? v.artifact ?? ''}`;
+            if (a2aSeen.has(key)) break; // „working” vine la fiecare pas al agentului
+            a2aSeen.add(key);
+            const entry = a2aActivity(v);
+            if (entry) yield activity(entry);
+          } else if (ev.name === 'workflow.stage') {
             const stage = String((ev.value as { stage?: string })?.stage ?? '');
+            // rezervă pentru un backend fără STEP_* / a2a.task: deducem pașii și urma A2A din etape
+            if (!realSteps && !announced) yield step(current);
+            announced = true;
             const agent = NODE_AGENT[stage];
-            if (agent) yield activity({ protocol: 'A2A', from: agent[0], to: 'langgraph', method: 'tasks/get', summary: 'Rezultat structurat primit și validat', direction: 'response' });
+            if (agent && !realA2a) yield activity({ protocol: 'A2A', from: agent[0], to: 'langgraph', method: 'tasks/get', summary: 'Rezultat structurat primit și validat', direction: 'response' });
             const next = stage === 'authorize' ? FIRST[ctx.action] : NEXT[stage];
             if (next) {
               current = next;
-              yield step(next);
+              if (!realSteps) yield step(next);
               const nextAgent = NODE_AGENT[next];
-              if (nextAgent) yield activity({ protocol: 'A2A', from: 'langgraph', to: nextAgent[0], method: 'message/send', summary: nextAgent[1], direction: 'request' });
+              if (nextAgent && !realA2a) yield activity({ protocol: 'A2A', from: 'langgraph', to: nextAgent[0], method: 'message/send', summary: nextAgent[1], direction: 'request' });
             }
           } else if (ev.name === 'a2ui') {
-            const v = ev.value as { surfaceUpdate?: { surfaceId: string; components: { id: string; component: Record<string, unknown> }[] }; beginRendering?: { surfaceId: string } };
-            if (v.surfaceUpdate) v.surfaceUpdate.components.forEach((c) => comps.set(c.id, c.component));
-            if (v.beginRendering) {
-              const text = (id: string) => ((comps.get(id)?.Text as { text?: { literalString?: string } } | undefined)?.text?.literalString ?? '');
-              pendingSurface = { id: v.beginRendering.surfaceId, message: text('message'), labels: { confirm: text('approve_label') || 'Confirmă modificarea', cancel: text('reject_label') || 'Respinge' } };
-            }
+            const resolved = a2ui.push(ev.value);
+            if (resolved?.kind === 'confirmation') {
+              const approve = resolved.buttons.find((b) => b.context.approved === true);
+              const reject = resolved.buttons.find((b) => b.context.approved === false);
+              pendingSurface = { id: resolved.surfaceId, message: resolved.message, labels: { confirm: approve?.label || 'Confirmă modificarea', cancel: reject?.label || 'Respinge' } };
+            } else if (resolved?.kind === 'catalog') agentSurface = resolved;
           }
           break;
         }
@@ -1692,9 +1785,12 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
           // la reluare (după Confirmă) backendul retrimite mesajul propunerii: îl ținem și decidem la final
           if (!ctx.quiet && ctx.action !== 'resume') yield ev as unknown as AgUiEvent;
           break;
-        case 'RUN_FINISHED':
+        case 'RUN_FINISHED': {
           finished = (ev.result as Record<string, unknown>) ?? {};
+          const outcome = ev.outcome as { type?: string; interrupts?: RunInterrupt[] } | undefined;
+          if (outcome?.type === 'interrupt' && outcome.interrupts?.[0]?.id) interrupt = outcome.interrupts[0];
           break;
+        }
         case 'RUN_ERROR': {
           const body = runError(ev);
           if (ctx.quiet) throw new ApiError(422, body);
@@ -1715,9 +1811,13 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     }
     if (lastText) lastAgentText.set(ctx.pid, lastText);
 
-    // propunere de confirmat (LangGraph interrupt) → ConfirmationDialog
+    // propunere de confirmat: interruptul vine în RUN_FINISHED.outcome (AG-UI), iar textul și
+    // butoanele în suprafața A2UI. Oricare dintre ele ajunge ca să arătăm confirmarea.
+    if (!pendingSurface && interrupt) pendingSurface = { id: interrupt.id, message: interrupt.message ?? '', labels: { confirm: 'Confirmă modificarea', cancel: 'Respinge' } };
     if (pendingSurface) {
-      const inter = d?.pending_interaction?.id === pendingSurface.id ? d.pending_interaction : null;
+      const fromSnapshot = d?.pending_interaction?.id === pendingSurface.id ? d.pending_interaction : null;
+      const fromOutcome = interrupt?.id === pendingSurface.id ? interrupt.metadata : undefined;
+      const inter = fromOutcome?.candidate_id ? { candidate_id: fromOutcome.candidate_id, expected_version_id: fromOutcome.expected_version_id } : fromSnapshot;
       interrupts.set(pendingSurface.id, { version: inter?.expected_version_id ?? d?.version_id ?? '', threadId: ctx.threadId, pid: ctx.pid });
       const { changes, preview } = inter?.candidate_id ? await describeCandidate(ctx.pid, inter.candidate_id) : { changes: [], preview: [] };
       yield surface({
@@ -1753,7 +1853,18 @@ export function daniBackend(base: string): { api: Backend; agent: AgentClient } 
     // doar într-o cameră goală (altfel ar apărea cote și culori care n-au legătură cu întrebarea).
     const asks = ctx.action === 'design' && !pendingSurface && finished && finished.needs_details === true;
     const empty = !d?.furniture.length;
-    if (asks && ASKS_PLACE.test(lastText) && d?.room)
+    // Agentul de design alege formularul (A2UI, catalogul atelierului); aici doar îl umplem cu
+    // datele pe care le are clientul: planul camerei, materialele și accesoriile din catalog.
+    if (agentSurface && !pendingSurface) {
+      const { component, props } = agentSurface;
+      // planul are nevoie de cameră; fără ea, clientul alege piesa în formular
+      if (component === 'PlacePicker' && !d?.room) yield* briefSurface(ctx.pid, props.note || 'Completează aici și îți fac propunerea din prima.');
+      else if (component === 'PlacePicker') yield* placeSurface(ctx.pid, props.note || 'Dă clic pe peretele unde o vrei, în punctul de unde începe.', props.request || ctx.request || '');
+      else if (component === 'KitchenBrief') yield* kitchenSurface(ctx.pid, props.note || 'Alege peretele și aparatele și îți propun modulele.');
+      else if (component === 'WardrobeBrief') yield* briefSurface(ctx.pid, props.note || 'Completează aici și îți fac propunerea din prima.', props.furnitureType && props.furnitureType in TEMPLATES ? (props.furnitureType as FurnitureKind) : 'wardrobe');
+    }
+    // Rezervă: agentul a întrebat fără să aleagă un formular → îl deducem din întrebare.
+    else if (asks && ASKS_PLACE.test(lastText) && d?.room)
       yield* placeSurface(ctx.pid, 'Dă clic pe peretele unde o vrei, în punctul de unde începe. Poți da și lățimea.', ctx.request ?? '');
     else if (asks && ctx.kitchen && empty)
       yield* kitchenSurface(ctx.pid, 'Alege peretele și aparatele; las loc pentru fiecare aparat și îți propun modulele.');

@@ -6,11 +6,13 @@ import time
 from typing import Any, TypedDict
 
 import httpx
-from a2a.client.errors import A2AClientHTTPError
+import inspect
+
+from a2a.client.errors import A2AClientError, A2AClientHTTPError
 from a2a.client.transports.jsonrpc import JsonRpcTransport
 from a2a.types import (
     AgentCard, Message, MessageSendConfiguration, MessageSendParams, Part, Role as A2ARole,
-    Task, TaskQueryParams, TaskState, TextPart,
+    Task, TaskArtifactUpdateEvent, TaskQueryParams, TaskState, TaskStatusUpdateEvent, TextPart,
 )
 from fastapi import HTTPException
 from langgraph.graph import END, START, StateGraph
@@ -68,8 +70,39 @@ def agent_execution_key(state: WorkflowState, agent: str) -> str:
     return key
 
 
-async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
+def stream_emit(event: dict):
+    """Publish a protocol event on the LangGraph custom stream (the API turns it into AG-UI)."""
+    try:
+        from langgraph.config import get_stream_writer
+        get_stream_writer()(event)
+    except Exception:
+        # Outside a streamed graph run (tests, plain invoke) there is nobody to tell.
+        pass
+
+
+def data_parts(message) -> list[dict]:
+    return [part.root.data for part in (message.parts if message else [])
+            if isinstance(getattr(part.root, "data", None), dict)]
+
+
+async def call_agent(state: WorkflowState, agent: str, payload: dict, *, key_suffix: str | None = None,
+                     caller: str = "langgraph", emit=None) -> dict:
+    """Delegate to one agent over A2A (message/stream) and return its structured result.
+
+    `caller` is who speaks: LangGraph, or another agent consulting this one. Every A2A step
+    (send, task state, the agent's tool calls) is passed to `emit` as it happens.
+    """
+    async def tell(event: dict):
+        try:
+            out = (emit or stream_emit)(event)
+            if inspect.isawaitable(out):
+                await out
+        except Exception:
+            pass
+
     key = agent_execution_key(state, agent)
+    if key_suffix:
+        key = f"{key}:{key_suffix}"
     with SessionLocal() as db:
         prior = db.scalar(select(AgentRun).where(AgentRun.idempotency_key == key))
         if prior and prior.status == "completed":
@@ -94,8 +127,41 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
         extra["order_id"] = state["order_id"]
     grant = execution_grant(agent, state["user_id"], state["project_id"],
                             state["version_id"], run_id, extra)
+    ids = {"task_id": None, "context_id": context_id, "state": None}
+
+    def a2a_event(method: str, direction: str, **more) -> dict:
+        return {"type": "a2a", "from": caller, "to": agent, "method": method,
+                "direction": direction, "task_id": ids["task_id"],
+                "context_id": ids["context_id"], **more}
+
+    def remember(task_id: str, new_context_id: str | None):
+        if ids["task_id"]:
+            return
+        ids["task_id"], ids["context_id"] = task_id, new_context_id
+        with SessionLocal() as db:
+            record = db.get(AgentRun, run_id)
+            record.a2a_task_id = task_id
+            db.get(AgentSession, record.session_id).a2a_context_id = new_context_id
+            db.commit()
+
+    async def on_status(status):
+        """One task status update: the state itself, plus what the agent reports it is doing."""
+        for data in data_parts(status.message):
+            kind = data.get("kind")
+            if kind in ("tool_call", "tool_result"):
+                await tell({"type": kind, "agent": agent, "task_id": ids["task_id"],
+                            **{k: v for k, v in data.items() if k != "kind"}})
+            elif kind == "a2a":
+                # The agent consulted another agent: its own A2A exchange, passed along.
+                await tell({k: v for k, v in data.items() if k != "kind"} | {"type": "a2a"})
+        if status.state.value != ids["state"]:
+            # "working" repeats with every step the agent reports: the state is told once.
+            ids["state"] = status.state.value
+            await tell(a2a_event("tasks/statusUpdate", "response", state=status.state.value))
+
     try:
-        async with httpx.AsyncClient(timeout=30, headers={
+        # Reads wait as long as one model call may take; a silent stream falls back to polling.
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=240), headers={
             "Authorization": f"Bearer {settings().service_token}"}) as http:
             # Each agent is its own A2A server; only the configured URL is trusted.
             url = agent_url(agent)
@@ -111,36 +177,73 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
             message = Message(role=A2ARole.user, message_id=message_id, context_id=context_id,
                               parts=[Part(root=TextPart(text=json.dumps({
                                   "execution_token": grant, "input": payload})))])
-            # Non-blocking: the agent works in its own process and is polled until a deadline.
-            task = await client.send_message(MessageSendParams(
-                message=message, configuration=MessageSendConfiguration(
-                    blocking=False, accepted_output_modes=["application/json"])))
-            if not isinstance(task, Task):
-                raise RuntimeError("Agent did not return an A2A task")
-            with SessionLocal() as db:
-                record = db.get(AgentRun, run_id)
-                record.a2a_task_id = task.id
-                db.get(AgentSession, record.session_id).a2a_context_id = task.context_id
-                db.commit()
+            params = MessageSendParams(message=message, configuration=MessageSendConfiguration(
+                blocking=False, accepted_output_modes=["application/json"]))
             deadline = time.monotonic() + AGENT_DEADLINE_S
+            task = None
+            if card.capabilities.streaming:
+                # message/stream: the agent's task updates arrive while it works.
+                await tell(a2a_event("message/stream", "request"))
+                try:
+                    async with asyncio.timeout(AGENT_DEADLINE_S):
+                        async for event in client.send_message_streaming(params):
+                            if isinstance(event, Task):
+                                remember(event.id, event.context_id)
+                                task = event
+                                await on_status(event.status)
+                            elif isinstance(event, TaskStatusUpdateEvent):
+                                remember(event.task_id, event.context_id)
+                                await on_status(event.status)
+                            elif isinstance(event, TaskArtifactUpdateEvent):
+                                remember(event.task_id, event.context_id)
+                                await tell(a2a_event("tasks/artifactUpdate", "response",
+                                                     artifact=event.artifact.name))
+                            else:
+                                raise RuntimeError("Agent did not return an A2A task")
+                except TimeoutError:
+                    raise TimeoutError("A2A task deadline reached") from None
+                except (httpx.TransportError, A2AClientError) as exc:
+                    if not ids["task_id"]:
+                        # Nothing was accepted: the agent is not reachable.
+                        raise AgentUnavailable(agent) from exc
+                    # The stream dropped after the task started: follow it by polling below.
+                if not ids["task_id"]:
+                    raise RuntimeError("Agent did not return an A2A task")
+                # The stored task is the authority for the final state and the artifacts.
+                task = None
+            else:
+                await tell(a2a_event("message/send", "request"))
+                task = await client.send_message(params)
+                if not isinstance(task, Task):
+                    raise RuntimeError("Agent did not return an A2A task")
+                remember(task.id, task.context_id)
             attempt = 0
             poll_failures = 0  # consecutive failed status polls
+            result = None
             while True:
-                if task.status.state == TaskState.completed:
-                    break
-                if task.status.state in (TaskState.failed, TaskState.canceled, TaskState.rejected,
-                                          TaskState.input_required, TaskState.auth_required):
-                    with SessionLocal() as db:
-                        failed = db.get(AgentRun, run_id)
-                        if failed.result.get("error_code") == "quota_exhausted":
-                            raise HTTPException(429, "quota_exhausted")
-                    raise RuntimeError(f"A2A task stopped: {task.status.state}")
-                if time.monotonic() > deadline:
-                    raise TimeoutError("A2A task deadline reached")
-                await asyncio.sleep(min(0.5 + attempt * 0.1, 2))
-                attempt += 1
+                if task is not None:
+                    if task.status.state == TaskState.completed:
+                        break
+                    if task.status.state == TaskState.input_required:
+                        # The agent needs the user: its question is the result of this turn. The
+                        # answer continues in the same A2A context.
+                        asked = data_parts(task.status.message)
+                        if len(asked) == 1:
+                            result = asked[0]
+                            break
+                    if task.status.state in (TaskState.failed, TaskState.canceled, TaskState.rejected,
+                                              TaskState.input_required, TaskState.auth_required):
+                        with SessionLocal() as db:
+                            failed = db.get(AgentRun, run_id)
+                            if failed.result.get("error_code") == "quota_exhausted":
+                                raise HTTPException(429, "quota_exhausted")
+                        raise RuntimeError(f"A2A task stopped: {task.status.state}")
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("A2A task deadline reached")
+                    await asyncio.sleep(min(0.5 + attempt * 0.1, 2))
+                    attempt += 1
                 try:
-                    task = await client.get_task(TaskQueryParams(id=task.id))
+                    task = await client.get_task(TaskQueryParams(id=ids["task_id"]))
                     poll_failures = 0
                 except (httpx.TransportError, A2AClientHTTPError) as exc:
                     # Polling is idempotent: a dropped keep-alive connection while the agent is
@@ -149,11 +252,13 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
                     if poll_failures >= 6:
                         raise AgentUnavailable(agent) from exc
                     await asyncio.sleep(1)
-            outputs = [part.root.data for artifact in task.artifacts or [] for part in artifact.parts
-                       if hasattr(part.root, "data")]
-            if len(outputs) != 1:
-                raise RuntimeError("Missing structured agent result")
-            result = outputs[0]
+            if result is None:
+                outputs = [part.root.data for artifact in task.artifacts or []
+                           for part in artifact.parts if hasattr(part.root, "data")]
+                if len(outputs) != 1:
+                    raise RuntimeError("Missing structured agent result")
+                result = outputs[0]
+            await tell(a2a_event("tasks/get", "response", state=task.status.state.value))
         with SessionLocal() as db:
             run = db.get(AgentRun, run_id)
             run.status, run.ended_at, run.result = "completed", now(), {"input": payload, "output": result}
@@ -225,6 +330,9 @@ def build_graph(checkpointer):
         if not result.candidate_id and result.clarification:
             # The client can answer with a structured form (A2UI) instead of free text.
             update["result"] = {"needs_details": True, "clarification": result.clarification}
+            if result.ui:
+                # The agent chose the form itself; the API sends it to the client as A2UI.
+                update["result"]["ui"] = result.ui.model_dump(mode="json", exclude_none=True)
         return update
 
     def approve(state):
@@ -294,11 +402,24 @@ def build_graph(checkpointer):
             return {"response": assessment.explanation,
                     "result": {"package_id": package.id, "status": package.status}}
 
+    def stepped(name, function):
+        """The node, announcing its start on the stream (AG-UI STEP_STARTED)."""
+        if inspect.iscoroutinefunction(function):
+            async def run(state):
+                stream_emit({"type": "step_started", "step": name})
+                return await function(state)
+        else:
+            def run(state):
+                stream_emit({"type": "step_started", "step": name})
+                return function(state)
+        run.__name__ = name
+        return run
+
     graph = StateGraph(WorkflowState)
     for name, function in (("authorize", authorize), ("design", design), ("approve", approve),
                             ("apply", apply), ("prepare", prepare), ("pricing", pricing),
                             ("price", price), ("documentation", documentation)):
-        graph.add_node(name, function)
+        graph.add_node(name, stepped(name, function))
     graph.add_edge(START, "authorize")
     graph.add_conditional_edges("authorize", lambda s: s["action"],
                                 {"design": "design", "estimate": "prepare",

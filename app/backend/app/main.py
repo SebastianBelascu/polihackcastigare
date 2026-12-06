@@ -13,7 +13,7 @@ from psycopg_pool import AsyncConnectionPool
 from sqlalchemy.exc import IntegrityError
 
 from app.api.routes import router
-from app.core.config import settings
+from app.core.config import pooled_url, settings
 from app.core.security import valid_service_credentials
 from app.protocols.mcp import mcp
 from app.workflows.graph import build_graph
@@ -32,7 +32,7 @@ async def lifespan(app):
     # single dropped connection would fail every agent run until restart. check= tests each
     # connection before handing it out and replaces a dead one.
     async with AsyncConnectionPool(
-        settings().checkpoint_database_url, min_size=1, max_size=5, open=False,
+        pooled_url(settings().checkpoint_database_url), min_size=1, max_size=3, open=False,
         check=AsyncConnectionPool.check_connection, max_idle=120,
         kwargs={"autocommit": True, "prepare_threshold": None, "row_factory": dict_row},
     ) as pool:

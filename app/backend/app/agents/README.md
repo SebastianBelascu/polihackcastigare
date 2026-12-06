@@ -19,11 +19,17 @@ Fiecare agent este un **server A2A separat**, construit cu **LangChain**. LangGr
 
 ## Flux de execuție
 
-1. LangGraph trimite un mesaj A2A neblocant cu grantul de execuție și inputul, apoi urmărește taskul.
+1. LangGraph trimite mesajul prin `message/stream`, cu grantul de execuție și inputul, și primește actualizările taskului cât timp agentul lucrează.
 2. `FurnitureExecutor` marchează taskul ca pornit și apelează `run_agent`.
 3. `run_agent` verifică grantul și rularea, deschide clientul MCP spre API și oferă modelului numai tools permise rolului.
 4. `create_agent` rulează bucla model → tools → model, în limita `MAX_AGENT_STEPS`. Fiecare apel la model trece prin `QuotaAndTrace`.
 5. Răspunsul final este JSON-ul schemei rolului (`ProviderStrategy`). Este validat și publicat ca artefact A2A. Taskul este persistat.
+
+## Ce se vede din afară, prin A2A
+
+- **Streaming.** Agent Card-ul declară `streaming: true`. Fiecare apel de tool și rezultatul lui pleacă drept actualizare de stare a taskului (`working`, cu un `DataPart`): numele tool-ului, argumentele scurtate și doar statusul rezultatului.
+- **`input-required`.** Când agentul de design nu poate continua fără client, taskul se încheie în `input-required`, cu întrebarea și formularul ales (`ui`). Răspunsul clientului continuă în același `contextId`.
+- **Agent către agent.** Agentul de design are tool-ul `consult_pricing_agent`: un apel A2A direct către agentul de pricing, fără LangGraph la mijloc. Îl folosește o singură dată pe tură, la fiecare piesă sau bucătărie nouă propusă, și spune clientului ce scumpește propunerea. Pricing răspunde în modul „consultare” (`PricingAdvice`: factori de cost, variante mai ieftine), nu cu o estimare.
 
 Exemplu de log pentru un pas:
 

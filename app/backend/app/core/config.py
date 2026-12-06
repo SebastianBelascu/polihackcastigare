@@ -89,3 +89,17 @@ def agent_url(agent: str) -> str:
 def mcp_url() -> str:
     cfg = settings()
     return cfg.mcp_url or cfg.agent_base_url.rstrip("/") + "/mcp/"
+
+
+def pooled_url(url: str) -> str:
+    """Supabase's pooler in session mode (port 5432) allows 15 clients in all, fewer than the API,
+    its checkpointer and the three agent processes need together. The same pooler in transaction
+    mode (port 6543) has no such limit; connections must then not use prepared statements.
+    Set DB_SESSION_POOLER=1 to keep the URL as written."""
+    if os.getenv("DB_SESSION_POOLER") == "1":
+        return url
+    return url.replace(".pooler.supabase.com:5432", ".pooler.supabase.com:6543")
+
+
+def transaction_pooled(url: str) -> bool:
+    return ".pooler.supabase.com:6543" in url

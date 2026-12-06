@@ -319,12 +319,32 @@ class CommercialAssessment(Contract):
     requires_review: bool
 
 
+class UiRequest(Contract):
+    """The form the design agent chooses to show the client (A2UI, from the workshop catalog)."""
+    component: Literal["KitchenBrief", "WardrobeBrief", "PlacePicker"]
+    note: str = Field(default="", max_length=300, description="one short sentence shown above the form")
+    furniture_type: Literal["wardrobe", "bed", "nightstand", "dresser", "desk", "bookcase",
+                            "tv_unit"] | None = Field(
+        default=None, description="WardrobeBrief only: the piece the form starts with")
+    request: str | None = Field(
+        default=None, max_length=600, description="PlacePicker only: the client's request, restated")
+
+
 class DesignResult(Contract):
     message: str
     candidate_id: UUID | None = None
     clarification: str | None = None
     requires_confirmation: bool = False
     requested_action: Literal["none", "estimate"] = "none"
+    ui: UiRequest | None = None
+
+
+class PricingAdvice(Contract):
+    """The pricing agent's answer when another agent consults it (not an estimate)."""
+    message: str
+    cost_drivers: list[str] = []
+    cheaper_alternatives: list[str] = []
+    fits_budget: bool | None = None
 
 
 class TechnicalAssessment(Contract):

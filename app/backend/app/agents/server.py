@@ -29,7 +29,7 @@ CARD_PATH = "/.well-known/agent-card.json"
 def agent_card(agent: str) -> AgentCard:
     return AgentCard(
         name=agent, description=PROMPTS[agent].split(".")[0], url=agent_url(agent),
-        version="2.0.0", capabilities=AgentCapabilities(streaming=False),
+        version="2.0.0", capabilities=AgentCapabilities(streaming=True),
         default_input_modes=["text/plain"], default_output_modes=["application/json"],
         skills=[AgentSkill(id=agent, name=agent, description=PROMPTS[agent], tags=["furniture"])],
     )
