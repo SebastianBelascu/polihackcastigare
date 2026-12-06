@@ -61,9 +61,6 @@ def create_agent_app(agent: str) -> FastAPI:
 def main():
     import uvicorn
 
-    from app.cli.dev import load_env
-
-    load_env()
     agent = sys.argv[1] if len(sys.argv) > 1 else ""
     if agent not in AGENT_URL_FIELDS:
         sys.exit(f"usage: python -m app.agents.server {{{'|'.join(AGENT_URL_FIELDS)}}}")

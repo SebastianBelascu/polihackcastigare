@@ -15,13 +15,22 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 from sqlalchemy import select
 
 from app.core.config import settings
-from app.database.session import uid
 from app.database.models import (
-    Asset, BOMItem, DocumentationPackage, ExecutionAssessment, Order, PriceEstimate,
-    ProductionFile, ProjectVersion, Quote, NestingJob, NestingSheet, NestingPlacement,
-    Supplier, SupplierOffer,
+    Asset,
+    BOMItem,
+    DocumentationPackage,
+    ExecutionAssessment,
+    NestingJob,
+    NestingPlacement,
+    NestingSheet,
+    Order,
+    PriceEstimate,
+    ProductionFile,
+    Supplier,
+    SupplierOffer,
 )
-from app.core.security import project_access
+from app.database.session import uid
+from app.services.commercial import order_details
 
 
 def csv_bytes(items: list) -> bytes:
@@ -106,19 +115,14 @@ async def signed_url(asset: Asset) -> str:
 
 
 def order_context(db, actor, order_id: str) -> dict:
-    order = db.get(Order, order_id)
-    if not order:
-        raise HTTPException(404, "Order not found")
-    quote = db.get(Quote, order.quote_id)
-    version = db.get(ProjectVersion, quote.version_id)
-    project_access(db, actor, version.project_id)
-    estimate = db.get(PriceEstimate, quote.estimate_id)
+    details = order_details(db, actor, order_id)
+    estimate = db.get(PriceEstimate, details["quote"].estimate_id)
     items = db.scalars(select(BOMItem).where(BOMItem.bom_id == estimate.bom_id)).all()
     # This template has no approved hardware drilling/tolerance specifications yet.
     blockers = ["Hardware drilling specifications and joint tolerances need technical definition"]
     if estimate.pricing_rules_snapshot.get("demo"):
         blockers.append("Demo construction rules and allowances require specialist verification")
-    return {"order": order, "quote": quote, "version": version,
+    return {**details,
             "estimate": estimate, "items": items, "blockers": blockers}
 
 
@@ -127,6 +131,18 @@ def open_blockers(manifest: dict) -> list[str]:
     manifest unchanged; each resolution records who checked it, when and what they checked."""
     resolved = {r["blocker"] for r in manifest.get("resolutions", [])}
     return [b for b in manifest.get("blockers", []) if b not in resolved]
+
+
+def order_sheet_rates(db, estimate) -> dict:
+    rates = {}
+    for material_id, snapshot in estimate.rates_snapshot.items():
+        rate = dict(snapshot)
+        if "supplier_id" not in rate and rate.get("offer_id"):
+            offer = db.get(SupplierOffer, rate["offer_id"])
+            if offer:
+                rate.update(supplier_id=offer.supplier_id, article_code=offer.article_code)
+        rates[material_id] = rate
+    return rates
 
 
 async def generate_package(db, actor, order_id: str, assessment: dict) -> DocumentationPackage:
@@ -156,10 +172,7 @@ async def generate_package(db, actor, order_id: str, assessment: dict) -> Docume
     sheets = db.scalars(select(NestingSheet).where(NestingSheet.nesting_job_id == package.nesting_job_id)).all()
     materials = materials_map(db)
     order, version, client = ctx["order"], ctx["version"], ctx["order"].delivery_address or {}
-    # Cheapest current offer per material prices the bill of materials.
-    offers: dict = {}
-    for offer in db.scalars(select(SupplierOffer).order_by(SupplierOffer.price_minor)):
-        offers.setdefault(str(offer.material_id), offer)
+    offers = order_sheet_rates(db, ctx["estimate"])
     suppliers = {s.id: s for s in db.scalars(select(Supplier))}
     outputs = [
         ("bom", "text/csv", bom_csv(order, sheets, materials, offers, suppliers)),

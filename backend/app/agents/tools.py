@@ -11,7 +11,7 @@ from copy import deepcopy
 from langchain_core.tools import StructuredTool, ToolException
 from mcp import ClientSession
 
-from app.protocols.mcp import TOOL_RIGHTS
+from app.protocols.grants import TOOL_RIGHTS
 
 
 class AgentStopped(RuntimeError):

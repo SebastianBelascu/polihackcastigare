@@ -24,11 +24,11 @@ def session_factory(monkeypatch):
     # Patch each imported factory: external boundaries and graph nodes use their own sessions.
     from app.database import session as database_session
     from app.agents import executors, middleware
-    from app.api import routes
+    from app.api import workflows
     from app.services import quota
     from app.protocols import mcp
     from app.workflows import graph
-    for module in (database_session, executors, middleware, routes, quota, mcp, graph):
+    for module in (database_session, executors, middleware, workflows, quota, mcp, graph):
         monkeypatch.setattr(module, "SessionLocal", factory)
     with factory() as db:
         seed(db)

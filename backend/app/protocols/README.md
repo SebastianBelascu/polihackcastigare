@@ -1,6 +1,6 @@
 # Protocols — MCP și A2UI
 
-Acest folder conține serverul tools MCP și constructorul mesajelor declarative A2UI. Integrarea AG-UI se află în `api/routes.py`, iar A2A este implementat între `agents/executors.py` și `workflows/graph.py`.
+Acest folder conține serverul tools MCP, grants pentru execuții și constructorul mesajelor declarative A2UI. Integrarea AG-UI se află în `api/workflows.py`, iar A2A este implementat între `agents/executors.py` și `workflows/graph.py`.
 
 ## MCP: `mcp.py`
 

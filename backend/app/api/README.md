@@ -6,10 +6,16 @@ Acest folder grupează routerele pentru client, personal și administrare. `app/
 
 | Fișier | Funcționalități |
 |---|---|
-| `routes.py` | Proiecte, editări, versiuni, threads, AG-UI, estimare, oferte, comenzi, quota și asset-uri |
+| `routes.py` | Înregistrarea routerelor și endpointurile de identitate și stare |
+| `design.py` | Proiecte, editări, candidați și versiuni |
+| `workflows.py` | Conversații, confirmări A2UI și streaming AG-UI |
+| `commerce.py` | Estimări, oferte, comenzi și exportul contabil |
+| `production.py` | Pachete, blocaje, aprobare tehnică și autorizarea producției |
+| `access.py` | Consum AI și cereri de extindere a cotei |
+| `assets.py` | Încărcarea și descărcarea fișierelor private |
 | `administration.py` | Catalog validat, roluri, membership și workspace comercial restricționat |
 | `alternatives.py` | Compararea unui set finit de materiale alese explicit și acceptarea candidatului |
-| `operations.py` | Review/release, operațiuni/costuri reale, plăți verificate și facturi externe |
+| `operations.py` | Operațiuni și costuri reale, plăți verificate și facturi externe |
 | `logistics.py` | Ambalare preliminară și cotații pe reguli configurate, fără rezervare transportator |
 
 ## Flux REST
@@ -18,11 +24,11 @@ Acest folder grupează routerele pentru client, personal și administrare. `app/
 
 Mutațiile de design folosesc versiunea așteptată și chei de idempotency. Operațiile manuale aplică aceleași reguli ca mutațiile AI. Conflictele și selecțiile stale sunt respinse explicit.
 
-## Flux AG-UI în `routes.py`
+## Flux AG-UI în `workflows.py`
 
 1. `POST /agent` validează contextul și apartenența threadului la utilizator/proiect.
-2. Verifică dacă execuția este nouă sau un resume al interacțiunii exacte.
-3. Persistă run-ul/mesajul și obține un lease pentru a evita două execuții simultane pe thread.
+2. Obține un lease pentru a evita două execuții simultane pe thread, apoi citește checkpointul curent.
+3. Validează execuția nouă sau reluarea interacțiunii și persistă starea necesară.
 4. Emite lifecycle și snapshot inițial, apoi rulează graful și publică etapele parcurse.
 5. Pentru interrupt trimite suprafața A2UI; la final emite delta, snapshot autoritativ și răspunsul public.
 6. Persistă statusul și mesajul; lease-ul este eliberat inclusiv la eroare sau deconectare.

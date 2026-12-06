@@ -56,6 +56,30 @@ TEMPLATES: dict[str, dict] = {
 }
 
 
+FIXED_PANEL_LABELS = {"left": "Lateral stânga", "right": "Lateral dreapta", "bottom": "Bază", "top": "Blat",
+           "back": "Spate", "separator": "Separator sertare", "headboard": "Tăblie cap",
+           "footboard": "Tăblie picioare", "rail_left": "Lonjeron stânga",
+           "rail_right": "Lonjeron dreapta", "rail_center": "Lonjeron mijloc",
+           "modesty": "Panou frontal"}
+
+
+def panel_label(key: str) -> str:
+    bits = key.split("_")
+    if key in FIXED_PANEL_LABELS:
+        return FIXED_PANEL_LABELS[key]
+    if bits[0] == "shelf":
+        return f"Poliță {bits[-1]}" + (f" (col. {bits[1]})" if len(bits) == 3 else "")
+    if bits[0] == "door" and len(bits) == 2:
+        return f"Ușă {bits[1]}"
+    if bits[0] == "divider" and len(bits) == 2:
+        return f"Montant {bits[1]}"
+    if bits[0] == "drawer" and len(bits) in (2, 3):
+        sub = {"left": "lateral stânga", "right": "lateral dreapta", "back": "spate",
+               "bottom": "fund"}
+        return f"Sertar {bits[1]}" + (f" — {sub[bits[2]]}" if len(bits) == 3 else " — front")
+    return key
+
+
 def limits(furniture_type: str, rules: dict) -> dict[str, tuple[float, float]]:
     fixed = TEMPLATES[furniture_type]["limits"]
     if fixed:
@@ -116,16 +140,41 @@ def _factory(p: FurnitureParameters, furniture_id: str, previous: Furniture | No
     return panel
 
 
-def cabinet(furniture_type: str, p: FurnitureParameters, furniture_id: str, position,
-            previous: Furniture | None) -> list[Component]:
-    w, h, d = p.width_mm, p.height_mm, p.depth_mm
-    parts: list[Component] = []
-    panel = _factory(p, furniture_id, previous, parts)
+def build_carcass(panel, w: float, h: float, d: float) -> None:
     panel("left", "side", d, h, T, (T, 0, 0), SIDE)
     panel("right", "side", d, h, T, (w, 0, 0), SIDE)
     panel("bottom", "horizontal", w - 2*T, d, T, (T, T, 0), FLAT)
     panel("top", "horizontal", w - 2*T, d, T, (T, h, 0), FLAT)
     panel("back", "back", w, h, BACK, (0, 0, 0), back=True)
+
+
+def wardrobe(parameters: FurnitureParameters, furniture_id: str, position=(0, 0, 0),
+             previous: Furniture | None = None) -> Furniture:
+    """Regenerate dependent panels, preserving IDs and per-panel material overrides."""
+    p = parameters
+    w, h, d = p.width_mm, p.height_mm, p.depth_mm
+    parts: list[Component] = []
+    panel = _factory(p, furniture_id, previous, parts)
+
+    # Local XY panel extrusion along Z; rotations place boards in the cabinet frame.
+    build_carcass(panel, w, h, d)
+    for i in range(p.shelves):
+        y = T + (h - 2*T) * (i + 1) / (p.shelves + 1)
+        panel(f"shelf_{i+1}", "shelf", w - 2*T, d - BACK, T,
+              (T, y, BACK), FLAT)
+    for i in range(p.doors):
+        door_w = (w - (p.doors + 1)*GAP) / p.doors
+        panel(f"door_{i+1}", "door", door_w, h - 2*GAP, T,
+              (GAP + i*(door_w + GAP), GAP, d))
+    return Furniture(id=UUID(furniture_id), parameters=p, position_mm=position, components=parts)
+
+
+def cabinet(furniture_type: str, p: FurnitureParameters, furniture_id: str,
+            previous: Furniture | None) -> list[Component]:
+    w, h, d = p.width_mm, p.height_mm, p.depth_mm
+    parts: list[Component] = []
+    panel = _factory(p, furniture_id, previous, parts)
+    build_carcass(panel, w, h, d)
 
     zone = drawer_zone(p)
     partial = bool(zone) and zone < h
@@ -203,14 +252,13 @@ def build(furniture_type: str, parameters: FurnitureParameters, furniture_id: st
     if furniture_type not in TEMPLATES:
         raise ValueError(f"Unsupported furniture type {furniture_type!r}")
     if furniture_type == "wardrobe":
-        from app.domain.engines import wardrobe
         return wardrobe(parameters, furniture_id, position, previous)
     if furniture_type == "bed":
         parts = bed(parameters, furniture_id, previous)
     elif furniture_type == "desk":
         parts = desk(parameters, furniture_id, previous)
     else:
-        parts = cabinet(furniture_type, parameters, furniture_id, position, previous)
+        parts = cabinet(furniture_type, parameters, furniture_id, previous)
     return Furniture(id=UUID(furniture_id), type=furniture_type,
                      name=TEMPLATES[furniture_type]["name"], parameters=parameters,
                      position_mm=position, components=parts)

@@ -3,15 +3,10 @@
 import argparse
 from uuid import UUID
 
-from app.cli.dev import load_env
+from sqlalchemy import select
 
-# The database engine is created on import, so .env must be loaded first (like app.cli.dev).
-load_env()
-
-from sqlalchemy import select  # noqa: E402
-
-from app.database.session import SessionLocal  # noqa: E402
-from app.database.models import Role, User, UserRole  # noqa: E402
+from app.database.session import SessionLocal
+from app.database.models import Role, User, UserRole
 
 
 def main():

@@ -3,55 +3,14 @@
 from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 from math import pi
-from uuid import UUID, uuid5
 
 from rectpack import MaxRectsBssf, newPacker
 
-from app.domain.schemas import Component, Furniture, Snapshot, WardrobeParameters
+from app.domain.schemas import Snapshot
 from app.domain.templates import (
     DRAWER_FRONT_MM, TEMPLATES, T as BOARD, bays, drawer_zone, footprint, limits,
-    shelf_zone_top,
+    panel_label, shelf_zone_top, wardrobe as wardrobe,
 )
-
-
-def wardrobe(parameters: WardrobeParameters, furniture_id: str, position=(0, 0, 0),
-             previous: Furniture | None = None) -> Furniture:
-    """Regenerate dependent panels, preserving IDs and per-panel material overrides."""
-    p = parameters
-    w, h, d = p.width_mm, p.height_mm, p.depth_mm
-    t, back = 18, 3  # Supported template is explicitly tied to 18 mm / 3 mm materials.
-    parts = []
-    old = {str(c.id): c for c in previous.components} if previous else {}
-
-    def panel(key, kind, width, height, thickness, origin, rotation=(0, 0, 0), material=None):
-        cid = uuid5(UUID(furniture_id), key)
-        material = material or p.material_id
-        previous_material = (previous.parameters.back_material_id if kind == "back"
-                             else previous.parameters.material_id) if previous else None
-        if str(cid) in old and previous and material == previous_material:
-            material = old[str(cid)].material_id
-        parts.append(Component(
-            id=cid, type=kind, name=key, outline_mm=[(0, 0), (width, 0),
-                                                   (width, height), (0, height)],
-            thickness_mm=thickness, position_mm=origin, rotation_rad=rotation,
-            material_id=material,
-        ))
-
-    # Local XY panel extrusion along Z; rotations place boards in the cabinet frame.
-    panel("left", "side", d, h, t, (t, 0, 0), (0, -pi / 2, 0))
-    panel("right", "side", d, h, t, (w, 0, 0), (0, -pi / 2, 0))
-    panel("bottom", "horizontal", w - 2*t, d, t, (t, t, 0), (pi / 2, 0, 0))
-    panel("top", "horizontal", w - 2*t, d, t, (t, h, 0), (pi / 2, 0, 0))
-    panel("back", "back", w, h, back, (0, 0, 0), material=p.back_material_id)
-    for i in range(p.shelves):
-        y = t + (h - 2*t) * (i + 1) / (p.shelves + 1)
-        panel(f"shelf_{i+1}", "shelf", w - 2*t, d - back, t,
-              (t, y, back), (pi / 2, 0, 0))
-    for i in range(p.doors):
-        door_w = (w - (p.doors + 1)*2) / p.doors
-        panel(f"door_{i+1}", "door", door_w, h - 4, t,
-              (2 + i*(door_w + 2), 2, d))
-    return Furniture(id=UUID(furniture_id), parameters=p, position_mm=position, components=parts)
 
 
 def validate(snapshot: Snapshot, rules: dict, materials: dict) -> dict:
@@ -132,7 +91,7 @@ def derive_bom(snapshot: Snapshot) -> list[dict]:
     return [{"component_ref": str(c.id), "material_id": str(c.material_id), "quantity": 1,
              "geometry": {"width_mm": c.outline_mm[1][0], "height_mm": c.outline_mm[2][1],
                           "thickness_mm": c.thickness_mm},
-             "specifications": {"name": c.name, "type": c.type,
+             "specifications": {"name": c.name, "display_name": panel_label(c.name), "type": c.type,
                                 "edge_banding": c.edge_banding, "drillings": c.drillings}}
             for f in snapshot.furniture for c in f.components]
 

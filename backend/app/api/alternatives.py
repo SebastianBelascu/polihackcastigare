@@ -3,17 +3,18 @@
 from copy import deepcopy
 from uuid import UUID, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.database.session import now, session_dependency
+from app.api.common import AUTH, DB
+from app.core.security import Actor, project_access
+from app.database.models import DesignCandidate, PriceEstimate, PricingAssessment
 from app.domain.engines import calculate_price, derive_bom, nest
-from app.database.models import DesignCandidate, PriceEstimate, PricingAssessment, SupplierOffer
-from app.services.projects import candidate, commit, exact_version, materials_map, public_snapshot
 from app.domain.schemas import Mutation, Snapshot
-from app.core.security import Actor, current_actor, project_access
+from app.services.commercial import current_sheet_offers
+from app.services.projects import candidate, commit, exact_version, materials_map, public_snapshot
 
 router = APIRouter()
 
@@ -26,7 +27,7 @@ class AlternativeInput(Mutation):
 
 @router.post("/projects/{project_id}/budget-alternatives")
 def budget_alternatives(project_id: UUID, body: AlternativeInput,
-                        actor: Actor = Depends(current_actor), db: Session = Depends(session_dependency)):
+                        actor: Actor = AUTH, db: Session = DB):
     project = project_access(db, actor, str(project_id))
     version_id = str(body.expected_version_id)
     if project.current_version_id != version_id:
@@ -43,13 +44,8 @@ def budget_alternatives(project_id: UUID, body: AlternativeInput,
     assessment = db.get(PricingAssessment, estimate.assessment_id)
     mats = materials_map(db)
     offers = deepcopy(estimate.rates_snapshot)
-    for offer in db.scalars(select(SupplierOffer).where(SupplierOffer.currency == estimate.currency,
-                                                       SupplierOffer.unit == "sheet")
-                            .order_by(SupplierOffer.price_minor)):
-        if offer.valid_until and offer.valid_until.replace(tzinfo=now().tzinfo) <= now():
-            continue
-        if offer.material_id not in offers:
-            offers[offer.material_id] = {"price_minor": offer.price_minor, "offer_id": offer.id}
+    for offer in current_sheet_offers(db, estimate.currency):
+        offers.setdefault(offer.material_id, {"price_minor": offer.price_minor, "offer_id": offer.id})
     selected = {str(c) for c in body.selected_component_ids}
     all_components = {str(c.id): c for f in original.furniture for c in f.components}
     if not selected <= all_components.keys():
@@ -101,7 +97,7 @@ def budget_alternatives(project_id: UUID, body: AlternativeInput,
 
 @router.post("/projects/{project_id}/candidates/{candidate_id}/commit")
 def accept_alternative(project_id: UUID, candidate_id: UUID, body: Mutation,
-                        actor: Actor = Depends(current_actor), db: Session = Depends(session_dependency)):
+                        actor: Actor = AUTH, db: Session = DB):
     project_access(db, actor, str(project_id))
     record = db.get(DesignCandidate, str(candidate_id))
     if not record or record.project_id != str(project_id):

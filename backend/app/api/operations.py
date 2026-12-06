@@ -1,61 +1,29 @@
-"""Authorized production release and real operational records; no simulated machine execution."""
+"""Workshop operations, costs and verified accounting records."""
 
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.database.session import now, session_dependency, uid
-from app.services.documents import open_blockers, order_context
+from app.api.common import AUTH, DB
+from app.core.security import Actor, project_access
 from app.database.models import (
-    ActualProductionCost, DocumentationPackage, Payment, ProductionJob, ProductionOperation,
-    TechnicalReview, Asset, Invoice,
+    ActualProductionCost,
+    Asset,
+    Invoice,
+    Payment,
+    ProductionJob,
+    ProductionOperation,
 )
+from app.database.session import now, uid
 from app.domain.schemas import Contract
-from app.core.security import Actor, current_actor, project_access
+from app.services.commercial import order_details
 
 router = APIRouter()
-DB, AUTH = Depends(session_dependency), Depends(current_actor)
-
-
-class ReleaseInput(Contract):
-    authorized: Literal[True]
-
-
-@router.post("/documentation/{package_id}/release")
-def release_production(package_id: UUID, body: ReleaseInput, actor: Actor = AUTH, db: Session = DB):
-    package = db.scalar(select(DocumentationPackage).where(
-        DocumentationPackage.id == str(package_id)).with_for_update())
-    if not package:
-        raise HTTPException(404, "Package not found")
-    ctx = order_context(db, actor, package.order_id)
-    project_access(db, actor, ctx["version"].project_id, {"technical"})
-    prior = db.scalar(select(ProductionJob).where(ProductionJob.package_id == package.id))
-    if prior:
-        return {"production_job_id": prior.id, "status": prior.status}
-    review = db.scalar(select(TechnicalReview).where(TechnicalReview.package_id == package.id)
-                       .order_by(TechnicalReview.created_at.desc()))
-    if (package.status != "approved" or open_blockers(package.manifest)
-            or not review or review.decision != "approved"):
-        raise HTTPException(422, "Exact package must have a valid technical approval without blockers")
-    paid = db.scalar(select(func.coalesce(func.sum(Payment.amount_minor), 0)).where(
-        Payment.order_id == package.order_id, Payment.status == "confirmed",
-        Payment.currency == ctx["order"].currency))
-    if paid < ctx["order"].deposit_required_minor:
-        raise HTTPException(422, "Required payment has not been verified")
-    job = ProductionJob(id=uid(), order_id=package.order_id, package_id=package.id,
-                        input_snapshot={"version_id": ctx["version"].id,
-                                        "snapshot": ctx["version"].snapshot,
-                                        "manifest": package.manifest},
-                        authorized_by=actor.id, authorized_at=now())
-    db.add(job)
-    ctx["order"].status = "production_authorized"
-    db.commit()
-    return {"production_job_id": job.id, "status": job.status, "machine_started": False}
 
 
 class OperationInput(Contract):
@@ -73,7 +41,7 @@ def record_operation(job_id: UUID, body: OperationInput, actor: Actor = AUTH, db
     job = db.get(ProductionJob, str(job_id))
     if not job:
         raise HTTPException(404, "Production job not found")
-    ctx = order_context(db, actor, job.order_id)
+    ctx = order_details(db, actor, job.order_id)
     project_access(db, actor, ctx["version"].project_id, {"technical"})
     operation = ProductionOperation(id=uid(), job_id=job.id, **body.model_dump())
     db.add(operation)
@@ -94,7 +62,7 @@ def record_actual_cost(job_id: UUID, body: ActualCostInput, actor: Actor = AUTH,
     job = db.get(ProductionJob, str(job_id))
     if not job:
         raise HTTPException(404, "Production job not found")
-    ctx = order_context(db, actor, job.order_id)
+    ctx = order_details(db, actor, job.order_id)
     project_access(db, actor, ctx["version"].project_id, {"commercial", "technical"})
     if body.operation_id:
         operation = db.get(ProductionOperation, str(body.operation_id))
@@ -119,7 +87,7 @@ class AccountingPayment(Contract):
 def record_verified_payment(order_id: UUID, body: AccountingPayment,
                              actor: Actor = AUTH, db: Session = DB):
     """Record staff-verified bank evidence; this endpoint never initiates a payment."""
-    ctx = order_context(db, actor, str(order_id))
+    ctx = order_details(db, actor, str(order_id))
     project_access(db, actor, ctx["version"].project_id, {"commercial"})
     asset = db.get(Asset, str(body.evidence_asset_id))
     if not asset or asset.project_id != ctx["version"].project_id:
@@ -149,7 +117,7 @@ class AccountingInvoice(Contract):
 @router.post("/orders/{order_id}/accounting/invoices")
 def record_invoice(order_id: UUID, body: AccountingInvoice, actor: Actor = AUTH, db: Session = DB):
     """Attach an externally issued invoice; no fictitious fiscal document is generated."""
-    ctx = order_context(db, actor, str(order_id))
+    ctx = order_details(db, actor, str(order_id))
     project_access(db, actor, ctx["version"].project_id, {"commercial"})
     asset = db.get(Asset, str(body.pdf_asset_id))
     if not asset or asset.project_id != ctx["version"].project_id or asset.mime_type != "application/pdf":

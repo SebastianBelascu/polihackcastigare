@@ -1,24 +1,26 @@
 """Environment-based configuration; credentials never become public application state."""
-import os
-import json
 from functools import lru_cache
-
-from pydantic_settings import BaseSettings, SettingsConfigDict
+import os
 from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from dotenv import load_dotenv
 
+load_dotenv()
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
-    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/postgres"
-    checkpoint_database_url: str = "postgresql://postgres:postgres@localhost:5432/postgres"
-    supabase_url: str = ""
-    supabase_service_role_key: str = ""
+    database_url: str = os.getenv("DATABASE_URL")
+    checkpoint_database_url: str = os.getenv("CHECKPOINT_DATABASE_URL")
+    supabase_url: str = os.getenv("SUPABASE_URL")
+    supabase_service_role_key: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
     supabase_storage_bucket: str = "furniture-private"
-    openai_api_key: str = ""
+    openai_api_key: str = os.getenv("OPENAI_API_KEY")
     design_model: str = "gpt-4.1-mini"
     pricing_model: str = "gpt-4.1-mini"
     documentation_model: str = "gpt-4.1-mini"
-    service_token: str = ""
+    service_token: str = os.getenv("SERVICE_TOKEN")
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, ge=1, le=65535)
     agent_base_url: str = "http://127.0.0.1:8000"
     # Each agent is its own A2A server process; the API (LangGraph) is their A2A client.
     design_agent_url: str = "http://127.0.0.1:8101"
@@ -26,7 +28,7 @@ class Settings(BaseSettings):
     documentation_agent_url: str = "http://127.0.0.1:8103"
     # MCP tools stay in the API process; agents reach them over HTTP.
     mcp_url: str = ""
-    cors_origins: list[str] = ["http://localhost:3000"]
+    cors_origins: list[str] = os.getenv("CORS_ORIGINS")
     default_quota_tokens: int = Field(default=100000, ge=0)
     max_output_tokens: int = Field(default=2000, ge=128, le=16000)
     max_agent_steps: int = Field(default=8, ge=1, le=20)
@@ -34,31 +36,7 @@ class Settings(BaseSettings):
 
 @lru_cache
 def settings() -> Settings:
-    return Settings(
-        database_url=os.getenv(
-            "DATABASE_URL", "postgresql+psycopg://postgres:postgres@localhost:5432/postgres"
-        ),
-        checkpoint_database_url=os.getenv(
-            "CHECKPOINT_DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/postgres"
-        ),
-        supabase_url=os.getenv("SUPABASE_URL", ""),
-        supabase_service_role_key=os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""),
-        supabase_storage_bucket=os.getenv("SUPABASE_STORAGE_BUCKET", "furniture-private"),
-        openai_api_key=os.getenv("OPENAI_API_KEY", ""),
-        design_model=os.getenv("DESIGN_MODEL", "gpt-4.1-mini"),
-        pricing_model=os.getenv("PRICING_MODEL", "gpt-4.1-mini"),
-        documentation_model=os.getenv("DOCUMENTATION_MODEL", "gpt-4.1-mini"),
-        service_token=os.getenv("SERVICE_TOKEN", ""),
-        agent_base_url=os.getenv("AGENT_BASE_URL", "http://127.0.0.1:8000"),
-        design_agent_url=os.getenv("DESIGN_AGENT_URL", "http://127.0.0.1:8101"),
-        pricing_agent_url=os.getenv("PRICING_AGENT_URL", "http://127.0.0.1:8102"),
-        documentation_agent_url=os.getenv("DOCUMENTATION_AGENT_URL", "http://127.0.0.1:8103"),
-        mcp_url=os.getenv("MCP_URL", ""),
-        cors_origins=json.loads(os.getenv("CORS_ORIGINS", '["http://localhost:3000"]')),
-        default_quota_tokens=int(os.getenv("DEFAULT_QUOTA_TOKENS", "100000")),
-        max_output_tokens=int(os.getenv("MAX_OUTPUT_TOKENS", "2000")),
-        max_agent_steps=int(os.getenv("MAX_AGENT_STEPS", "8")),
-    )
+    return Settings()
 
 
 AGENT_URL_FIELDS = {"design": "design_agent_url", "pricing": "pricing_agent_url",

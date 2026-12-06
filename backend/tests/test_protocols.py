@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 import uvicorn
+from ag_ui.core import RunAgentInput
+from fastapi import FastAPI, HTTPException, Request
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -17,9 +19,42 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.database.session import session_dependency, uid
-from app.database.models import AgentEvent, AgentRun, ProjectVersion, AIUsageLog, Asset, ProjectMember, Role
+from app.database.models import (
+    AgentEvent, AgentRun, AIUsageLog, Asset, ChatThread, DocumentationPackage, ProjectMember, ProjectVersion, Role,
+)
 from app.core.security import current_actor
 from app.cli.seed import catalog_id
+from app.domain.schemas import Snapshot
+from app.services.projects import create_project
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_reads_are_protected_by_the_thread_lease(session_factory, actor):
+    from app.api.workflows import agent_endpoint, new_thread
+
+    with session_factory() as db:
+        project = create_project(db, actor, "Lease test", Snapshot())
+        thread_id = new_thread(project.id, actor, db)["thread_id"]
+        application = FastAPI()
+
+        class UnavailableGraph:
+            async def aget_state(self, config):
+                with session_factory() as reader:
+                    assert reader.get(ChatThread, thread_id).lease_until is not None
+                raise HTTPException(503, "Checkpoint unavailable")
+
+        application.state.graph = UnavailableGraph()
+        request = Request({"type": "http", "app": application})
+        body = RunAgentInput(
+            thread_id=thread_id, run_id=uid(), messages=[], state={}, tools=[], context=[],
+            forwarded_props={"project_id": project.id, "expected_version_id": project.current_version_id},
+        )
+        with pytest.raises(HTTPException) as error:
+            await agent_endpoint(body, request, actor, db)
+        assert error.value.status_code == 503
+
+    with session_factory() as reader:
+        assert reader.get(ChatThread, thread_id).lease_until is None
 
 
 class ControlledModel(BaseChatModel):
@@ -45,8 +80,11 @@ class ControlledModel(BaseChatModel):
         user = json.loads(next(m for m in messages if isinstance(m, HumanMessage)).content)
         last = messages[-1]
         self.step += 1
-        call = lambda name, args: AIMessage(content="", tool_calls=[{"id": uid(), "name": name, "args": args}])
-        final = lambda data: AIMessage(content=json.dumps(data))
+        def call(name, args):
+            return AIMessage(content="", tool_calls=[{"id": uid(), "name": name, "args": args}])
+
+        def final(data):
+            return AIMessage(content=json.dumps(data))
         if "professional furniture design agent" in system:
             if self.step == 1:
                 message = call("get_project_state", {})
@@ -105,7 +143,7 @@ def sse_events(response):
 async def test_real_agent_transports_and_human_resume(session_factory, actor, monkeypatch):
     from app.agents import executors as agent_module
     from app.agents.server import create_agent_app
-    from app.api import routes as api_module
+    from app.api import commerce
     from app.services import documents as document_module
     from app.main import create_app
     from app.protocols.mcp import mcp
@@ -130,7 +168,7 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
         db.flush()
         return asset
 
-    monkeypatch.setattr(api_module, "store_asset", storage_substitute)
+    monkeypatch.setattr(commerce, "store_asset", storage_substitute)
     monkeypatch.setattr(document_module, "store_asset", storage_substitute)
     app = create_app()
 
@@ -202,6 +240,8 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
             assert snapshot["furniture"] == []  # No mutation before explicit approval.
             assert any(e.get("name") == "a2ui" for e in events)
             interaction = snapshot["pending_interaction"]
+            fresh_run = await client.post("/agent", json={**run_input, "runId": uid()})
+            assert fresh_run.status_code == 409
             run_input["runId"] = uid()
             run_input["resume"] = [{"interruptId": interaction["id"], "status": "resolved",
                                      "payload": {"approved": False}}]
@@ -303,6 +343,27 @@ async def test_real_agent_transports_and_human_resume(session_factory, actor, mo
             late = await client.post(f"/documentation/{package_id}/blockers/resolve", json={
                 "blocker": blockers[0], "note": "After approval nothing changes"})
             assert late.status_code == 409
+            with session_factory() as db:
+                # Another approved package can exist before the first release.
+                package = db.get(DocumentationPackage, package_id)
+                replacement = DocumentationPackage(
+                    id=uid(), order_id=package.order_id, execution_assessment_id=package.execution_assessment_id,
+                    bom_id=package.bom_id, nesting_job_id=package.nesting_job_id, manifest=package.manifest,
+                )
+                db.add(replacement)
+                db.commit()
+                replacement_id = replacement.id
+            review = await client.post(f"/documentation/{replacement_id}/review", json={"decision": "approved"})
+            assert review.status_code == 200
+            release_path = f"/documentation/{package_id}/release"
+            released = await client.post(release_path, json={"authorized": True})
+            assert released.status_code == 200, released.text
+            replay = await client.post(release_path, json={"authorized": True})
+            assert replay.json()["production_job_id"] == released.json()["production_job_id"]
+            rejected = await client.post(f"/documentation/{package_id}/review", json={"decision": "rejected"})
+            assert rejected.status_code == 409
+            duplicate = await client.post(f"/documentation/{replacement_id}/release", json={"authorized": True})
+            assert duplicate.status_code == 409
         with session_factory() as db:
             runs = db.scalars(select(AgentRun)).all()
             assert len(runs) == 4 and all(r.status == "completed" for r in runs)

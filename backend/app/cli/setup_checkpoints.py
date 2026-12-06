@@ -1,6 +1,7 @@
 """Explicit deployment command to initialize the SDK-managed LangGraph checkpoint schema."""
 
 import asyncio
+import sys
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
@@ -17,4 +18,5 @@ async def setup():
 
 
 if __name__ == "__main__":
-    asyncio.run(setup())
+    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    asyncio.run(setup(), loop_factory=loop_factory)

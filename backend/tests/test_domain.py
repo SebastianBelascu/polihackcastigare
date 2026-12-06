@@ -12,7 +12,7 @@ from app.services.commercial import accept_quote, create_quote, finish_estimate,
 from app.database.session import uid
 from app.services.documents import csv_bytes, dxf_bytes, pdf_bytes
 from app.domain.engines import derive_bom, nest, validate, wardrobe
-from app.database.models import BOMItem, Project, ProjectVersion, User
+from app.database.models import BOMItem, Material, MaterialOption, Project, ProjectVersion, SupplierOffer, User
 from app.services.projects import (
     candidate, commit, construction_rules, create_project, materials_map, propose_add,
     propose_edit, public_snapshot,
@@ -40,6 +40,29 @@ def assessment():
     return CommercialAssessment(complexity="standard", risk_level="low", confidence="high",
                                 labor_estimates=[], assumptions=[], missing_data=[],
                                 recommendations=[], requires_review=False)
+
+
+def test_estimate_uses_available_supplier_and_documents_keep_the_rate(db, actor):
+    from app.services.documents import order_sheet_rates
+
+    project, version = designed_project(db, actor)
+    material_id = str(parameters().material_id)
+    available = db.scalar(select(SupplierOffer).where(SupplierOffer.material_id == material_id))
+    unavailable = SupplierOffer(
+        supplier_id=available.supplier_id, material_id=material_id, article_code="out-of-stock",
+        price_minor=0, stock_quantity=0,
+    )
+    db.add(unavailable)
+    db.commit()
+    prepared = prepare_estimate(db, actor, project.id, version.id)
+    rates = db.get(MaterialOption, prepared["material_option_id"]).supplier_price_snapshot
+    assert rates[material_id]["offer_id"] == available.id
+    estimate = finish_estimate(db, actor, prepared, assessment())
+    accepted_price = available.price_minor
+
+    available.price_minor *= 2
+    db.commit()
+    assert order_sheet_rates(db, estimate)[material_id]["price_minor"] == accepted_price
 
 
 def test_geometry_and_stable_component_ids(db):
@@ -401,6 +424,10 @@ def test_commercial_documents_and_accounting_csv(db, actor):
         cut_list_csv, offer_pdf, order_pdf, orders_csv, production_report_pdf,
     )
     project, version = designed_project(db, actor)
+    material = db.get(Material, str(parameters().material_id))
+    assert material.properties["display_name"] == "PAL alb"
+    material.properties = {**material.properties, "display_name": "PAL alb atelier"}
+    db.commit()
     prepared = prepare_estimate(db, actor, project.id, version.id)
     estimate = finish_estimate(db, actor, prepared, assessment())
     quote = create_quote(db, actor, project.id, estimate.id, version.id, uid())
@@ -416,6 +443,10 @@ def test_commercial_documents_and_accounting_csv(db, actor):
     assert order_pdf(order, quote, version, estimate, materials, client,
                      "ana@example.com").startswith(b"%PDF-")
     items = db.scalars(select(BOMItem).where(BOMItem.bom_id == prepared["bom_id"])).all()
+    lateral = next(item for item in items if item.specifications["name"] == "left")
+    assert lateral.specifications["display_name"] == "Lateral stânga"
+    lateral.specifications = {**lateral.specifications, "display_name": "Lateral stânga atelier"}
+    db.commit()
     report = production_report_pdf(order, version, items, materials, client,
                                    {"explanation": "Verificat", "operation_plan": ["Debitare"]},
                                    ["Găurile pentru balamale trebuie definite"])
@@ -425,6 +456,7 @@ def test_commercial_documents_and_accounting_csv(db, actor):
     lines = cut.decode("utf-8-sig").splitlines()
     assert lines[0].split(";")[:5] == ["Nr", "Comanda", "Client", "Corp", "Piesa"]
     assert len(lines) == len(items) + 1 and "Mobila Ana SRL" in lines[1]
+    assert any(";Lateral stânga atelier;" in line and ";PAL alb atelier;" in line for line in lines[1:])
     export = orders_csv([{"order": order, "quote": quote, "estimate": estimate, "client": client,
                           "products": ["Dulap 90 × 200 × 55 cm"], "paid_minor": 0,
                           "status": order.status}]).decode("utf-8-sig").splitlines()

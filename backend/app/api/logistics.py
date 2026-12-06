@@ -1,19 +1,20 @@
 """Deterministic flat-panel packaging and configured shipping quotations, without carrier dispatch."""
 
-from decimal import Decimal, ROUND_CEILING
+from decimal import ROUND_CEILING, Decimal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.database.session import session_dependency, uid
-from app.domain.engines import derive_bom, money
+from app.api.common import AUTH, DB
+from app.core.security import Actor, project_access
 from app.database.models import Material, ShippingProvider, ShippingQuote
-from app.services.projects import exact_version
+from app.database.session import uid
+from app.domain.engines import derive_bom, money
 from app.domain.schemas import Contract, Snapshot
-from app.core.security import Actor, current_actor, project_access
+from app.services.projects import exact_version
 
 router = APIRouter()
 
@@ -26,7 +27,7 @@ class ShippingInput(Contract):
 
 @router.post("/projects/{project_id}/shipping-quotes")
 def shipping_quote(project_id: UUID, body: ShippingInput,
-                   actor: Actor = Depends(current_actor), db: Session = Depends(session_dependency)):
+                   actor: Actor = AUTH, db: Session = DB):
     project_access(db, actor, str(project_id))
     version = exact_version(db, str(project_id), str(body.version_id))
     provider = db.get(ShippingProvider, str(body.provider_id))
@@ -72,5 +73,5 @@ def shipping_quote(project_id: UUID, body: ShippingInput,
 
 
 @router.get("/shipping-providers")
-def shipping_providers(actor: Actor = Depends(current_actor), db: Session = Depends(session_dependency)):
+def shipping_providers(actor: Actor = AUTH, db: Session = DB):
     return [{"id": p.id, "name": p.name} for p in db.scalars(select(ShippingProvider))]

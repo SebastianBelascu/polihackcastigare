@@ -15,29 +15,18 @@ import signal
 import subprocess
 import sys
 import threading
-from pathlib import Path
 
 AGENTS = {"design": "design", "pricing": "pricing", "documentation": "documentation_execution"}
 SECRET_IN_URL = re.compile(r"://[^@\s/]*@")
 
 
-def load_env(path: Path = Path(".env")):
-    """Fill os.environ from .env without overriding real environment variables."""
-    if not path.exists():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
-
 def run_api():
     import uvicorn
 
-    host = os.getenv("API_HOST", "127.0.0.1")
-    port = int(os.getenv("API_PORT", "8000"))
-    server = uvicorn.Server(uvicorn.Config("app.main:app", host=host, port=port))
+    from app.core.config import settings
+
+    cfg = settings()
+    server = uvicorn.Server(uvicorn.Config("app.main:app", host=cfg.api_host, port=cfg.api_port))
     # psycopg's async driver cannot use Windows' default Proactor loop.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     asyncio.run(server.serve(), loop_factory=loop_factory)
@@ -51,7 +40,6 @@ def pipe(name: str, stream):
 
 
 def main():
-    load_env()
     if sys.argv[1:] == ["api"]:
         run_api()
         return

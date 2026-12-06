@@ -23,7 +23,7 @@ from app.database.models import AgentRun, AgentSession, DesignCandidate
 from app.services.projects import commit
 from app.domain.schemas import CommercialAssessment, DesignResult, TechnicalAssessment
 from app.core.security import actor_from_db, project_access
-from app.protocols.mcp import execution_grant
+from app.protocols.grants import execution_grant
 
 
 class WorkflowState(TypedDict, total=False):
@@ -91,9 +91,9 @@ async def call_agent(state: WorkflowState, agent: str, payload: dict) -> dict:
     extra = {"selected_component_ids": state.get("selected_component_ids", [])}
     if state.get("order_id"):
         extra["order_id"] = state["order_id"]
-    grant = execution_grant(agent, state["user_id"], state["project_id"],
-                            state["version_id"], run_id, extra)
     try:
+        grant = execution_grant(agent, state["user_id"], state["project_id"],
+                                state["version_id"], run_id, extra)
         async with httpx.AsyncClient(timeout=30, headers={
             "Authorization": f"Bearer {settings().service_token}"}) as http:
             # Each agent is its own A2A server; only the configured URL is trusted.

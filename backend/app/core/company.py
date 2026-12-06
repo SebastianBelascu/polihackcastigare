@@ -6,28 +6,36 @@ Set the COMPANY_* variables in .env; while COMPANY_CUI is empty the documents ar
 demonstrative so that placeholder data is never mistaken for a real identity.
 """
 
-import os
 from functools import lru_cache
 
-from pydantic import BaseModel
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-class Company(BaseModel):
-    name: str
-    legal_form: str
-    registered_office: str
-    reg_com: str
-    euid: str
-    cui: str
-    vat_payer: bool
-    share_capital: str
-    iban: str
-    bank: str
-    email: str
-    phone: str
-    website: str
-    lead_time_days: int
-    commercial_warranty_months: int
+class Company(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_prefix="COMPANY_", extra="ignore")
+    name: str = "Atelierul cotă"
+    legal_form: str = "SRL"
+    registered_office: str = ""
+    reg_com: str = ""
+    euid: str = ""
+    cui: str = ""
+    vat_payer: bool = False
+    share_capital: str = ""
+    iban: str = ""
+    bank: str = ""
+    email: str = ""
+    phone: str = ""
+    website: str = ""
+    lead_time_days: int = 30
+    commercial_warranty_months: int = 0
+
+    @field_validator("vat_payer", mode="before")
+    @classmethod
+    def parse_vat_payer(cls, value):
+        if isinstance(value, str):
+            return value.lower() in {"1", "true", "yes", "da"}
+        return value
 
     @property
     def demo(self) -> bool:
@@ -59,24 +67,7 @@ class Company(BaseModel):
 
 @lru_cache
 def company() -> Company:
-    env = os.getenv
-    return Company(
-        name=env("COMPANY_NAME", "Atelierul cotă"),
-        legal_form=env("COMPANY_LEGAL_FORM", "SRL"),
-        registered_office=env("COMPANY_REGISTERED_OFFICE", ""),
-        reg_com=env("COMPANY_REG_COM", ""),
-        euid=env("COMPANY_EUID", ""),
-        cui=env("COMPANY_CUI", ""),
-        vat_payer=env("COMPANY_VAT_PAYER", "false").lower() in ("1", "true", "yes", "da"),
-        share_capital=env("COMPANY_SHARE_CAPITAL", ""),
-        iban=env("COMPANY_IBAN", ""),
-        bank=env("COMPANY_BANK", ""),
-        email=env("COMPANY_EMAIL", ""),
-        phone=env("COMPANY_PHONE", ""),
-        website=env("COMPANY_WEBSITE", ""),
-        lead_time_days=int(env("COMPANY_LEAD_TIME_DAYS", "30")),
-        commercial_warranty_months=int(env("COMPANY_COMMERCIAL_WARRANTY_MONTHS", "0")),
-    )
+    return Company()
 
 
 def valid_cui(value: str) -> bool:

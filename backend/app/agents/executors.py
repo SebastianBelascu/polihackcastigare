@@ -9,7 +9,6 @@ import json
 import logging
 
 import httpx
-import jwt
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.tasks import TaskStore, TaskUpdater
 from a2a.types import DataPart, Part, Task
@@ -28,6 +27,7 @@ from app.core.config import mcp_url, settings
 from app.database.session import SessionLocal
 from app.database.models import A2ATaskRecord, AgentRun
 from app.domain.schemas import CommercialAssessment, DesignResult, TechnicalAssessment
+from app.protocols.grants import decode_grant
 
 PROMPTS = {
     "design": """You are a professional furniture design agent. Retrieve project state, catalog
@@ -120,10 +120,6 @@ def make_model(agent: str):
                       timeout=90, max_retries=0, max_tokens=cfg.max_output_tokens)
 
 
-def decode_grant(token: str) -> dict:
-    return jwt.decode(token, settings().service_token, algorithms=["HS256"], audience="furniture-tools")
-
-
 async def run_agent(agent: str, task: dict) -> dict:
     cfg = settings()
     if not cfg.openai_api_key:
@@ -140,7 +136,10 @@ async def run_agent(agent: str, task: dict) -> dict:
              json.dumps(task["input"], ensure_ascii=False, default=str)[:200])
     schema = RESULT_MODELS[agent]
     headers = {"Authorization": f"Bearer {cfg.service_token}"}
-    async with httpx.AsyncClient(headers=headers, timeout=90) as http,             streamable_http_client(mcp_url(), http_client=http) as streams:
+    async with (
+        httpx.AsyncClient(headers=headers, timeout=90) as http,
+        streamable_http_client(mcp_url(), http_client=http) as streams,
+    ):
         async with ClientSession(streams[0], streams[1]) as session:
             await session.initialize()
             tools = await mcp_tools(session, agent, task["execution_token"])

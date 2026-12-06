@@ -14,42 +14,19 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Spacer
 
 from app.core.company import Company, company
-from app.domain.templates import TEMPLATES
+from app.domain.templates import TEMPLATES, panel_label
 from app.services import pdf
 from app.services.pdf import lei, p, ro_date
-
-MATERIAL_RO = {"pal_white": "PAL alb", "pal_oak": "PAL stejar natur",
-               "pal_dark_oak": "PAL stejar închis", "hdf_back": "HDF spate"}
-
-PART_RO = {"left": "Lateral stânga", "right": "Lateral dreapta", "bottom": "Bază", "top": "Blat",
-           "back": "Spate", "separator": "Separator sertare", "headboard": "Tăblie cap",
-           "footboard": "Tăblie picioare", "rail_left": "Lonjeron stânga",
-           "rail_right": "Lonjeron dreapta", "rail_center": "Lonjeron mijloc",
-           "modesty": "Panou frontal"}
-
 
 def material_name(materials: dict, material_id: str) -> str:
     m = materials.get(str(material_id))
     if not m:
         return "Material necunoscut"
-    return (m.get("properties") or {}).get("display_name") or MATERIAL_RO.get(m["name"], m["name"])
+    return (m.get("properties") or {}).get("display_name") or m["name"]
 
 
-def part_name(key: str) -> str:
-    bits = key.split("_")
-    if key in PART_RO:
-        return PART_RO[key]
-    if bits[0] == "shelf":
-        return f"Poliță {bits[-1]}" + (f" (col. {bits[1]})" if len(bits) == 3 else "")
-    if bits[0] == "door":
-        return f"Ușă {bits[1]}"
-    if bits[0] == "divider":
-        return f"Montant {bits[1]}"
-    if bits[0] == "drawer":
-        sub = {"left": "lateral stânga", "right": "lateral dreapta", "back": "spate",
-               "bottom": "fund"}
-        return f"Sertar {bits[1]}" + (f" — {sub[bits[2]]}" if len(bits) == 3 else " — front")
-    return key
+def stored_part_name(item, key: str) -> str:
+    return item.specifications.get("display_name") or panel_label(key)
 
 
 def number(prefix: str, record_id: str, when: datetime | None) -> str:
@@ -209,7 +186,7 @@ def production_report_pdf(order, version, items: list, materials: dict, client: 
     for i, item in enumerate(sorted(items, key=lambda x: by_ref.get(x.component_ref, ("", ""))), 1):
         corp, key = by_ref.get(item.component_ref, ("—", item.specifications.get("name", "")))
         g = item.geometry
-        rows.append([str(i), corp, part_name(key), material_name(materials, item.material_id),
+        rows.append([str(i), corp, stored_part_name(item, key), material_name(materials, item.material_id),
                      f"{g['height_mm']:.0f}", f"{g['width_mm']:.0f}", f"{g['thickness_mm']:.0f}",
                      str(item.quantity)])
     story = [
@@ -267,7 +244,7 @@ def cut_list_csv(order, version, items: list, materials: dict, client: dict) -> 
         corp, key, edges = by_ref.get(item.component_ref, ("—", item.specifications.get("name", ""), []))
         g = item.geometry
         m = materials.get(str(item.material_id), {})
-        rows.append([i, nr, who, corp, part_name(key), item.component_ref[:8],
+        rows.append([i, nr, who, corp, stored_part_name(item, key), item.component_ref[:8],
                      material_name(materials, item.material_id), m.get("name", ""),
                      _num(g["thickness_mm"]), _num(g["height_mm"]), _num(g["width_mm"]),
                      item.quantity, "da" if m.get("grain_required") else "nu",
@@ -290,16 +267,16 @@ def bom_csv(order, sheets: list, materials: dict, offers: dict, suppliers: dict,
     rows = []
     for i, (material_id, entry) in enumerate(per_material.items(), 1):
         m = materials.get(material_id, {})
-        offer = offers.get(material_id)
-        supplier = suppliers.get(offer.supplier_id) if offer else None
+        offer = offers.get(material_id, {})
+        supplier = suppliers.get(offer.get("supplier_id"))
         contact = (supplier.contact if supplier else None) or {}
-        unit = offer.price_minor if offer else None
+        unit = offer.get("price_minor")
         rows.append([i, nr, seller.display_name, seller.fiscal_code,
-                     offer.article_code if offer else "", material_name(materials, material_id),
+                     offer.get("article_code", ""), material_name(materials, material_id),
                      _num(m.get("thickness_mm", 0)), "placă", entry["sheets"], _num(entry["area"]),
                      supplier.name if supplier else "", contact.get("cui", ""),
                      _num(unit / 100) if unit is not None else "",
-                     _num(unit * entry["sheets"] / 100) if unit is not None else "", "RON"])
+                     _num(unit * entry["sheets"] / 100) if unit is not None else "", offer.get("currency", "RON")])
     return _csv(["Nr", "Comanda", "Beneficiar", "CUI beneficiar", "Cod articol", "Denumire",
                  "Grosime (mm)", "UM", "Cantitate", "Suprafata (mp)", "Furnizor", "CUI furnizor",
                  "Pret unitar fara TVA", "Valoare fara TVA", "Moneda"], rows)

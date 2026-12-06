@@ -1,17 +1,14 @@
 """Real MCP tools with short-lived execution grants scoped to agent, run and project."""
 
 from contextlib import contextmanager
-from datetime import timedelta
 import hashlib
 import json
 
 import jwt
-from fastapi import HTTPException
 from mcp.server.fastmcp import FastMCP
 from sqlalchemy import select
 
-from app.core.config import settings
-from app.database.session import SessionLocal, now
+from app.database.session import SessionLocal
 from app.services.documents import generate_package, order_context
 from app.database.models import AgentEvent, AgentRun, DesignCandidate, ValidationResult
 from app.services.projects import (
@@ -26,6 +23,7 @@ from app.domain.schemas import (
     Contract, FurnitureParameters, FurnitureType, Requirements, Snapshot, TechnicalAssessment,
 )
 from app.domain.templates import template_specs
+from app.protocols.grants import TOOL_RIGHTS, decode_grant, execution_grant as execution_grant
 from app.core.security import actor_from_db, project_access
 
 class ComponentChanges(Contract):
@@ -39,30 +37,10 @@ class ComponentChanges(Contract):
 mcp = FastMCP("Furniture domain tools", stateless_http=True, json_response=True,
               streamable_http_path="/")
 
-TOOL_RIGHTS = {
-    "design": {"get_project_state", "get_catalog", "get_construction_rules",
-               "propose_furniture", "propose_component_changes", "propose_move", "validate_candidate",
-               "propose_requirements", "search_similar_projects"},
-    "pricing": {"get_project_state", "get_catalog", "get_construction_rules", "get_pricing_context"},
-    "documentation_execution": {"get_approved_project", "generate_document_package"},
-}
-
-
-def execution_grant(agent: str, actor_id: str, project_id: str, version_id: str,
-                    run_id: str, extra: dict) -> str:
-    if not settings().service_token or len(settings().service_token) < 32:
-        raise HTTPException(503, "Configure SERVICE_TOKEN with at least 32 characters")
-    return jwt.encode({"sub": actor_id, "agent": agent, "project_id": project_id,
-                       "version_id": version_id, "agent_run_id": run_id, **extra,
-                       "exp": now()+timedelta(minutes=10), "aud": "furniture-tools"},
-                      settings().service_token, algorithm="HS256")
-
-
 @contextmanager
 def tool_context(token: str, name: str):
     try:
-        grant = jwt.decode(token, settings().service_token, algorithms=["HS256"],
-                           audience="furniture-tools", options={"require": ["exp", "sub"]})
+        grant = decode_grant(token)
     except jwt.PyJWTError as exc:
         raise ValueError("Invalid execution grant") from exc
     if name not in TOOL_RIGHTS.get(grant["agent"], set()):

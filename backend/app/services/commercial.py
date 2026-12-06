@@ -1,5 +1,6 @@
 """Version-bound BOM, nesting, assessment and quotation services with frozen rate inputs."""
 
+from collections import Counter
 from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal
@@ -7,16 +8,60 @@ from decimal import Decimal
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.core.security import project_access
+from app.database.models import (
+    BOM,
+    BOMItem,
+    LaborEstimateRecord,
+    MaterialOption,
+    NestingJob,
+    NestingPlacement,
+    NestingSheet,
+    Order,
+    PriceEstimate,
+    PricingAssessment,
+    PricingRule,
+    Project,
+    ProjectVersion,
+    Quote,
+    QuoteItem,
+    SupplierOffer,
+)
 from app.database.session import now, uid
 from app.domain.engines import calculate_price, derive_bom, money, nest, validate
-from app.database.models import (
-    BOM, BOMItem, MaterialOption, NestingJob, NestingPlacement, NestingSheet, Order,
-    PriceEstimate, PricingAssessment, PricingRule, Quote, SupplierOffer, LaborEstimateRecord,
-    QuoteItem, Project,
-)
-from app.services.projects import construction_rules, exact_version, materials_map
 from app.domain.schemas import CommercialAssessment, Snapshot
-from app.core.security import project_access
+from app.services.projects import construction_rules, exact_version, materials_map
+
+
+def current_sheet_offers(db, currency: str):
+    timestamp = now()
+    query = select(SupplierOffer).where(SupplierOffer.currency == currency,
+                                       SupplierOffer.unit == "sheet").order_by(SupplierOffer.price_minor)
+    for offer in db.scalars(query):
+        expires = offer.valid_until
+        if expires is None or (expires if expires.tzinfo else expires.replace(tzinfo=timestamp.tzinfo)) > timestamp:
+            yield offer
+
+
+def select_sheet_rates(db, sheet_counts: Counter, currency: str) -> dict:
+    rates, known_materials = {}, set()
+    for offer in current_sheet_offers(db, currency):
+        material_id = offer.material_id
+        if material_id not in sheet_counts or material_id in rates:
+            continue
+        known_materials.add(material_id)
+        if offer.stock_quantity is not None and offer.stock_quantity < sheet_counts[material_id]:
+            continue
+        rates[material_id] = {
+            "offer_id": offer.id, "price_minor": offer.price_minor, "currency": offer.currency,
+            "stock_quantity": float(offer.stock_quantity) if offer.stock_quantity is not None else None,
+            "supplier_id": offer.supplier_id, "article_code": offer.article_code,
+        }
+    if sheet_counts.keys() - known_materials:
+        raise HTTPException(422, "Supplier prices are missing or expired")
+    if sheet_counts.keys() - rates.keys():
+        raise HTTPException(422, "Insufficient declared supplier stock for this nesting")
+    return rates
 
 
 def prepare_estimate(db, actor, project_id: str, version_id: str) -> dict:
@@ -32,17 +77,14 @@ def prepare_estimate(db, actor, project_id: str, version_id: str) -> dict:
     validation = validate(snapshot, rules, materials)
     if validation["status"] != "valid":
         raise HTTPException(422, validation)
-    offers = {}
-    for offer in db.scalars(select(SupplierOffer).order_by(SupplierOffer.price_minor)):
-        valid = not offer.valid_until or offer.valid_until.replace(tzinfo=now().tzinfo) > now()
-        if valid and offer.currency == "RON" and offer.unit == "sheet":
-            offers.setdefault(offer.material_id, {
-                "offer_id": offer.id, "price_minor": offer.price_minor, "currency": offer.currency,
-                "stock_quantity": float(offer.stock_quantity) if offer.stock_quantity is not None else None,
-            })
     items = derive_bom(snapshot)
-    if any(item["material_id"] not in offers for item in items):
-        raise HTTPException(422, "Supplier prices are missing or expired")
+    for item in items:
+        item["id"] = uid()
+    try:
+        packed = nest(items, materials)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    offers = select_sheet_rates(db, Counter(sheet["material_id"] for sheet in packed["sheets"]), "RON")
     policy = db.scalar(select(PricingRule).where(PricingRule.active.is_(True))
                        .order_by(PricingRule.version.desc()))
     if not policy:
@@ -56,19 +98,7 @@ def prepare_estimate(db, actor, project_id: str, version_id: str) -> dict:
     db.add(bom)
     db.flush()
     for item in items:
-        item["id"] = uid()
         db.add(BOMItem(bom_id=bom.id, **item))
-    try:
-        packed = nest(items, materials)
-    except ValueError as exc:
-        db.rollback()
-        raise HTTPException(422, str(exc)) from exc
-    from collections import Counter
-    for material_id, required_sheets in Counter(s["material_id"] for s in packed["sheets"]).items():
-        available = offers[material_id]["stock_quantity"]
-        if available is not None and required_sheets > available:
-            db.rollback()
-            raise HTTPException(422, "Insufficient declared supplier stock for this nesting")
     job = NestingJob(id=uid(), bom_id=bom.id, parameters=packed["parameters"],
                      status="complete", utilization=packed["utilization"],
                      waste_metrics={"waste_ratio": 1-packed["utilization"]})
@@ -166,11 +196,20 @@ def create_quote(db, actor, project_id: str, estimate_id: str, expected_version:
     return quote
 
 
+def order_details(db, actor, order_id: str) -> dict:
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, "Order not found")
+    quote = db.get(Quote, order.quote_id)
+    version = db.get(ProjectVersion, quote.version_id)
+    project_access(db, actor, version.project_id)
+    return {"order": order, "quote": quote, "version": version}
+
+
 def accept_quote(db, actor, quote_id: str, key: str, client: dict | None = None) -> Order:
     quote = db.get(Quote, quote_id)
     if not quote:
         raise HTTPException(404, "Quote not found")
-    from app.database.models import ProjectVersion
     version = db.get(ProjectVersion, quote.version_id)
     project = project_access(db, actor, version.project_id)
     if project.user_id != actor.id:
